@@ -32,6 +32,11 @@ except Exception as e:
     log.warning("Módulo do Spotify indisponível (system.spotify): %s", e)
     spotify_control = None
 
+try:
+    from ai.personalidade import PERFIL_ADAPTATIVO
+except Exception as e:
+    log.warning("Módulo de personalidade indisponível (ai.personalidade): %s", e)
+    PERFIL_ADAPTATIVO = None
 
 SYSTEM_PROMPT_CAPRI = """Você é a Capri (Capricórnio), assistente virtual de desktop com personalidade forte, confiante, provocadora e meio "radical" estilo anime.
 
@@ -85,8 +90,9 @@ _VERBOS_ACAO_COMPOSTA = (
     "olha", "olhar", "analisa", "analisar", "pesquisa", "pesquisar",
     "busca", "buscar", "procura", "procurar", "lembra", "lembrar",
     "salva", "salvar", "ativa", "ativar", "desativa", "desativar",
-    "joga", "jogue", "jogar", "solta", "soltar","desliga", "desligar", "desligue", "reinicia", "reiniciar",
-    "bloqueia", "bloquear", "suspende", "suspender",
+    "joga", "jogue", "jogar", "solta", "soltar", "desliga", "desligar", "desligue",
+    "reinicia", "reiniciar", "bloqueia", "bloquear", "suspende", "suspender",
+    "adiciona", "adicionar", "curte", "curtir", "favorita", "favoritar",
 )
 _REGEX_VERBOS_ACAO = re.compile(
     r"\b(?:" + "|".join(re.escape(v) for v in _VERBOS_ACAO_COMPOSTA) + r")\b"
@@ -226,12 +232,17 @@ def _consultar_gemini(
 
     if usar_tools:
         log.info("Tentando fallback do Gemini em modo texto simples (sem tools)...")
-        prompt_fallback = f"{system_instruction or SYSTEM_PROMPT_CAPRI}\n\n{prompt_completo}"
+        config_fallback = types.GenerateContentConfig.model_validate({
+            "system_instruction": system_instruction or SYSTEM_PROMPT_CAPRI,
+            "temperature": 0.95,
+            "safety_settings": SAFETY_SETTINGS_CAPRI,
+        })
         for modelo in lista_testar:
             try:
                 resp = client.models.generate_content(
                     model=modelo,
-                    contents=prompt_fallback,
+                    contents=prompt_completo,
+                    config=config_fallback,
                 )
                 texto = (getattr(resp, "text", "") or "").strip()
                 if texto:
@@ -337,6 +348,12 @@ def consultar_ia(
     hud.atualizar_estado(rotulo_status, "#54F2F2", f"Consultando {provedor.upper()}...")
 
     bloco_memoria = memoria.obter_contexto_usuario(comando) if memoria else ""
+    
+    bloco_personalidade = (
+        PERFIL_ADAPTATIVO.gerar_instrucao_adaptativa()
+        if PERFIL_ADAPTATIVO is not None
+        else ""
+    )
 
     if provedor == "claude":
         chave = str(hud.config.get("claude_api_key", "")).strip()
@@ -353,7 +370,11 @@ def consultar_ia(
         )
         resposta = _consultar_deepseek(chave, historico_conversa, cmd_enriquecido, modo_codigo=modo_codigo)
     else:
-        prompt_sis = SYSTEM_PROMPT_CODIGO if modo_codigo else SYSTEM_PROMPT_CAPRI
+        prompt_sis = (
+            SYSTEM_PROMPT_CODIGO
+            if modo_codigo
+            else f"{SYSTEM_PROMPT_CAPRI}\n{bloco_personalidade}"
+        )
         ferramentas: list[Any] | None = None
         if (
             permitir_ferramentas
@@ -475,6 +496,7 @@ def _tentar_fechar_app(cmd_limpo: str, hud: Any) -> bool:
                     falar(hud, f"Tive um problema para fechar {nome}.")
                     return True
     return False
+
 
 _REGEX_CANCELAR_DESLIGAMENTO = re.compile(
     r"\b(?:cancel\w*|abort\w*|par\w*|nao)\s+(?:o\s+)?(?:desligamento|reinici\w*|deslig\w*)\b"
@@ -615,6 +637,116 @@ def _tentar_comandos_energia_e_interface(
 
     return False
 
+
+_REGEX_FILA_SPOTIFY_1 = re.compile(
+    r"\b(?:adicion\w*|coloc\w*|bot\w*|poe|ponha|joga|jogue|insir\w*)\s+(.+?)\s+(?:na|a)\s+fila(?:\s+do\s+spotify)?\b"
+)
+_REGEX_FILA_SPOTIFY_2 = re.compile(
+    r"\b(?:adicion\w*|coloc\w*|bot\w*|poe|ponha)\s+(?:na|a)\s+fila(?:\s+do\s+spotify)?\s+(?:a\s+musica\s+|o\s+som\s+)?(.+)$"
+)
+_GATILHOS_MUSICA_ATUAL = (
+    "que musica ta tocando",
+    "que musica esta tocando",
+    "qual musica ta tocando",
+    "qual musica esta tocando",
+    "qual e essa musica",
+    "que musica e essa",
+    "qual o nome dessa musica",
+    "qual nome dessa musica",
+    "o que ta tocando",
+    "o que esta tocando",
+    "que som e esse",
+    "musica atual",
+)
+_GATILHOS_CURTIR_MUSICA = (
+    "curtir essa musica",
+    "curte essa musica",
+    "curta essa musica",
+    "curtir a musica",
+    "curte a musica",
+    "curtir musica",
+    "dar like nessa musica",
+    "da like nessa musica",
+    "favoritar essa musica",
+    "favorita essa musica",
+    "salvar essa musica",
+    "salva essa musica",
+    "adicionar nas curtidas",
+    "adiciona nas curtidas",
+    "gostei dessa musica",
+)
+
+
+def _corrigir_busca_musica_ia(termo_bruto: str, client: Any, modelos: list[str]) -> str:
+    """Corrige transcrições fonéticas do Vosk PT-BR (músicas em inglês, nomes juntos, etc.)."""
+    if client is None or not termo_bruto:
+        return ""
+    prompt = (
+        "O microfone em português transcreveu um pedido de música e pode ter errado o nome da música "
+        "ou do artista (especialmente em inglês ou nomes juntos como Anavitória).\n"
+        f"Pedido transcrito: {termo_bruto}\n"
+        "Responda APENAS no formato exato: Nome da Música - Artista\n"
+        "Sem aspas, sem explicação, sem texto extra."
+    )
+    lista = modelos[:2] if modelos else ["gemini-3.5-flash-lite", "gemini-2.5-flash"]
+    for modelo in lista:
+        try:
+            resp = client.models.generate_content(model=modelo, contents=prompt)
+            txt = (getattr(resp, "text", "") or "").strip().splitlines()[0].strip(" \"'.`")
+            if txt and len(txt) <= 100:
+                log.info("[Spotify IA Correção] '%s' -> '%s'", termo_bruto, txt)
+                return txt
+        except Exception:
+            continue
+    return ""
+
+
+def _tentar_comandos_extras_spotify(
+    cmd_limpo: str,
+    hud: Any,
+    client: Any = None,
+    modelos: list[str] | None = None,
+) -> bool:
+    if spotify_control is None:
+        return False
+
+    if any(g in cmd_limpo for g in _GATILHOS_MUSICA_ATUAL):
+        hud.atualizar_estado("SPOTIFY", "#A3E635", "Consultando música atual...")
+        msg = spotify_control.obter_musica_atual_spotify()
+        falar(hud, msg, usar_cache=False)
+        return True
+
+    if any(g in cmd_limpo for g in _GATILHOS_CURTIR_MUSICA):
+        hud.atualizar_estado("SPOTIFY", "#A3E635", "Curtindo música atual...")
+        msg = spotify_control.curtir_musica_atual_spotify()
+        falar(hud, msg, usar_cache=False)
+        return True
+
+    if "fila" in cmd_limpo:
+        nome_fila = ""
+        m1 = _REGEX_FILA_SPOTIFY_1.search(cmd_limpo)
+        if m1:
+            nome_fila = m1.group(1).strip()
+        else:
+            m2 = _REGEX_FILA_SPOTIFY_2.search(cmd_limpo)
+            if m2:
+                nome_fila = m2.group(1).strip()
+
+        nome_fila = re.sub(r"^(?:a\s+musica|musica|o\s+som|som)\s+", "", nome_fila).strip(" .,!?")
+        if nome_fila:
+            hud.atualizar_estado("SPOTIFY", "#A3E635", f"Na fila: {nome_fila}")
+            corretor = (
+                (lambda t: _corrigir_busca_musica_ia(t, client, modelos or []))
+                if client is not None
+                else None
+            )
+            msg = spotify_control.adicionar_musica_fila_spotify(nome_fila, corretor_ia=corretor)
+            falar(hud, msg, usar_cache=False)
+            return True
+
+    return False
+
+
 def _tentar_comando_midia_e_volume(cmd_limpo: str, hud: Any) -> bool:
     if any(p in cmd_limpo for p in ("pausar musica", "pausa a musica", "continuar musica", "tocar musica", "play musica")):
         hud.atualizar_estado("SPOTIFY", "#A3E635", "Controlando reprodução de mídia...")
@@ -679,6 +811,18 @@ def processar_comando_usuario(
     cmd_limpo = remover_acentos(cmd)
     cmd_bruto_lower = cmd_original.lower()
     log.info("Processando (%s): '%s'", origem, cmd_original)
+
+    if PERFIL_ADAPTATIVO is not None:
+        PERFIL_ADAPTATIVO.registrar_interacao_usuario(cmd_original)
+
+        if any(p in cmd_limpo for p in ("como voce me ve", "qual sua afinidade", "como voce ta comigo", "seu humor comigo")):
+            falar(hud, PERFIL_ADAPTATIVO.obter_resumo_status(), usar_cache=False)
+            return
+
+        if any(p in cmd_limpo for p in ("resetar personalidade", "zerar afinidade", "esquecer personalidade")):
+            PERFIL_ADAPTATIVO.resetar()
+            falar(hud, "Personalidade resetada pro meu padrão original. Vamos recomeçar do zero.")
+            return
 
     provedor_atual = str(hud.config.get("provedor_ia", "Gemini")).strip().lower()
     busca_web_ativa = bool(hud.config.get("busca_web_ativa", True))
@@ -860,19 +1004,27 @@ def processar_comando_usuario(
         falar(hud, f"Hoje é dia {agora.day} do {agora.month} de {agora.year}.", usar_cache=False)
         return
 
+    # 6B. SPOTIFY EXTRAS (MÚSICA ATUAL, CURTIR E FILA)
+    if not eh_composto and _tentar_comandos_extras_spotify(cmd_limpo, hud, client=client, modelos=modelos):
+        return
+
     # 7. SPOTIFY POR NOME DE MÚSICA
     if spotify_control:
         pediu_musica, nome_musica = spotify_control.detectar_pedido_musica(cmd_original)
         if pediu_musica and nome_musica:
             try:
                 hud.atualizar_estado("SPOTIFY", "#A3E635", f"Buscando: {nome_musica}")
-                msg_sp = spotify_control.tocar_musica_spotify(nome_musica)
+                corretor = (
+                    (lambda t: _corrigir_busca_musica_ia(t, client, modelos))
+                    if client is not None
+                    else None
+                )
+                msg_sp = spotify_control.tocar_musica_spotify(nome_musica, corretor_ia=corretor)
                 falar(hud, msg_sp, usar_cache=False)
                 return
             except Exception as e:
                 log.warning("Aviso Spotify Control: %s", e)
 
-    # 8. CONTROLES LOCAIS
     # 8. CONTROLES LOCAIS
     if _tentar_comandos_energia_e_interface(cmd_limpo, hud, historico_conversa):
         return

@@ -1,7 +1,11 @@
 import os
+import re
 import time
 import ctypes
+from difflib import SequenceMatcher
+from collections.abc import Callable
 from typing import Any
+import requests
 
 from core.config import PASTA_DATA, carregar_configuracoes
 from core.logger import obter_logger
@@ -11,6 +15,7 @@ from audio.comandos import (
     VERBOS_PEDIR_MUSICA,
     COMANDOS_MIDIA,
     normalizar_frase,
+    remover_acentos,
 )
 
 log = obter_logger("spotify")
@@ -28,7 +33,8 @@ SPOTIFY_REDIRECT_URI_PADRAO = "http://127.0.0.1:8888/callback"
 SPOTIFY_SCOPES = (
     "user-read-playback-state "
     "user-modify-playback-state "
-    "user-read-currently-playing"
+    "user-read-currently-playing "
+    "user-library-modify"
 )
 
 USER32 = ctypes.windll.user32
@@ -282,7 +288,186 @@ def _selecionar_dispositivo_spotify(sp: Any) -> dict[str, Any] | None:
     return None
 
 
-def _tocar_via_web_api(termo: str) -> str | None:
+def _norm_busca(texto: str) -> str:
+    s = remover_acentos((texto or "").lower())
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _limpar_titulo_faixa(nome: str) -> str:
+    limpo = re.sub(r"\s*[\(\[].*?[\)\]]", "", nome or "")
+    limpo = re.sub(
+        r"\s*-\s*(?:ao vivo|live|remaster.*|acoustic|ac[uú]stic[oa]|remix|radio edit|single version).*$",
+        "",
+        limpo,
+        flags=re.IGNORECASE,
+    )
+    return _norm_busca(limpo)
+
+
+def _separar_musica_e_artista(termo: str) -> tuple[str, str]:
+    limpo = (termo or "").strip(" .,!?\"'")
+    limpo = re.sub(
+        r"^(?:pra\s+mim|para\s+mim|a\s+m[uú]sica|o\s+som|m[uú]sica|som)\s+",
+        "",
+        limpo,
+        flags=re.IGNORECASE,
+    )
+    for _ in range(2):
+        limpo = re.sub(
+            r"\s+(?:no\s+spotify|na\s+fila(?:\s+do\s+spotify)?|pra\s+tocar|para\s+tocar|por\s+favor|pfv)$",
+            "",
+            limpo,
+            flags=re.IGNORECASE,
+        ).strip()
+
+    matches = list(
+        re.finditer(r"\s+(?:do|da|dos|das|de|by)\s+|\s+-\s+", limpo, flags=re.IGNORECASE)
+    )
+    if matches:
+        m = matches[-1]
+        musica = limpo[:m.start()].strip(" -.,!?")
+        artista = limpo[m.end():].strip(" -.,!?")
+        if len(musica) >= 2 and len(artista) >= 2:
+            return musica, artista
+    return limpo, ""
+
+
+def _pontuar_faixa(
+    faixa: dict[str, Any],
+    musica_req: str,
+    artista_req: str,
+    termo_completo: str,
+) -> float:
+    titulo_raw = str(faixa.get("name", ""))
+    titulo_norm = _norm_busca(titulo_raw)
+    titulo_base = _limpar_titulo_faixa(titulo_raw)
+
+    artistas_list = [
+        str(a.get("name", "")) for a in (faixa.get("artists") or []) if a.get("name")
+    ]
+    artistas_norm = [_norm_busca(a) for a in artistas_list]
+    artistas_juntos = " ".join(artistas_norm)
+    artistas_sem_espaco = [a.replace(" ", "") for a in artistas_norm]
+
+    m_norm = _norm_busca(musica_req)
+    a_norm = _norm_busca(artista_req)
+    a_sem_espaco = a_norm.replace(" ", "")
+
+    sim_titulo = max(
+        SequenceMatcher(None, m_norm, titulo_norm).ratio(),
+        SequenceMatcher(None, m_norm, titulo_base).ratio(),
+    )
+    if m_norm and (m_norm == titulo_base or m_norm == titulo_norm):
+        sim_titulo = 1.0
+    elif m_norm and m_norm in titulo_base:
+        sim_titulo = max(sim_titulo, 0.88)
+
+    if a_norm:
+        melhor_a = 0.0
+        for an, ase in zip(artistas_norm, artistas_sem_espaco):
+            if a_norm == an or a_sem_espaco == ase:
+                melhor_a = 1.0
+                break
+            if a_norm in an or a_sem_espaco in ase or (len(an) >= 4 and an in a_norm):
+                melhor_a = max(melhor_a, 0.92)
+            melhor_a = max(
+                melhor_a,
+                SequenceMatcher(None, a_norm, an).ratio(),
+                SequenceMatcher(None, a_sem_espaco, ase).ratio(),
+            )
+        score = (sim_titulo * 0.60) + (melhor_a * 0.35)
+    else:
+        t_norm = _norm_busca(termo_completo)
+        sim_combo = SequenceMatcher(
+            None, t_norm, f"{titulo_base} {artistas_juntos}".strip()
+        ).ratio()
+        score = max(sim_titulo, sim_combo) * 0.95
+
+    termo_l = _norm_busca(termo_completo)
+    for lixo in ("karaoke", "tribute", "cover", "instrumental", "8 bit", "lullaby", "made famous"):
+        if (lixo in titulo_norm or lixo in artistas_juntos) and lixo not in termo_l:
+            score -= 0.25
+
+    pop = float(faixa.get("popularity", 0) or 0)
+    score += min(0.05, (pop / 100.0) * 0.05)
+    return score
+
+
+def _buscar_melhor_faixa_spotify(
+    sp: Any,
+    termo: str,
+    corretor_ia: Callable[[str], str] | None = None,
+) -> tuple[dict[str, Any] | None, float]:
+    """Busca múltiplos candidatos sem preposições ('do'/'da') e ranqueia por título + artista."""
+
+    def _pesquisar(q_texto: str) -> tuple[dict[str, Any] | None, float]:
+        musica, artista = _separar_musica_e_artista(q_texto)
+        consultas: list[str] = []
+        if artista:
+            consultas.append(f"{musica} {artista}")
+            if " " in artista:
+                consultas.append(f"{musica} {artista.replace(' ', '')}")
+            consultas.append(f'track:"{musica}" artist:"{artista}"')
+        else:
+            consultas.append(musica)
+
+        vistos: set[str] = set()
+        melhor: dict[str, Any] | None = None
+        melhor_sc = -1.0
+
+        for q in consultas:
+            try:
+                res = sp.search(q=q, type="track", limit=8, market="BR")
+                itens = (res.get("tracks") or {}).get("items") or []
+            except Exception as e:
+                log.debug("Aviso busca Spotify q='%s': %s", q, e)
+                continue
+
+            for faixa in itens:
+                if not isinstance(faixa, dict) or not faixa.get("uri"):
+                    continue
+                uri = str(faixa["uri"])
+                if uri in vistos:
+                    continue
+                vistos.add(uri)
+                sc = _pontuar_faixa(faixa, musica, artista, q_texto)
+                if sc > melhor_sc:
+                    melhor_sc = sc
+                    melhor = faixa
+
+            if melhor_sc >= 0.88:
+                break
+        return melhor, melhor_sc
+
+    melhor_faixa, melhor_score = _pesquisar(termo)
+
+    if (melhor_faixa is None or melhor_score < 0.72) and corretor_ia is not None:
+        try:
+            termo_corrigido = (corretor_ia(termo) or "").strip()
+            if termo_corrigido and _norm_busca(termo_corrigido) != _norm_busca(termo):
+                faixa_ia, score_ia = _pesquisar(termo_corrigido)
+                if faixa_ia is not None and score_ia > melhor_score:
+                    melhor_faixa, melhor_score = faixa_ia, score_ia
+        except Exception as e:
+            log.debug("Aviso correção IA na busca Spotify: %s", e)
+
+    if melhor_faixa is not None:
+        art = ", ".join(a.get("name", "") for a in (melhor_faixa.get("artists") or [])[:2])
+        log.info(
+            "[Spotify Busca] pedido='%s' => '%s - %s' (score=%.2f)",
+            termo,
+            melhor_faixa.get("name", ""),
+            art,
+            melhor_score,
+        )
+    return melhor_faixa, melhor_score
+
+
+def _tocar_via_web_api(
+    termo: str,
+    corretor_ia: Callable[[str], str] | None = None,
+) -> str | None:
     """Tenta buscar e tocar via Spotify Web API. Retorna None para acionar o fallback local."""
     sp = _obter_cliente_spotipy()
     if sp is None:
@@ -299,7 +484,7 @@ def _tocar_via_web_api(termo: str) -> str | None:
         quer_playlist = any(p in termo_lower for p in ("playlist", "mix", "lo-fi", "lofi"))
 
         if quer_playlist:
-            res_pl = sp.search(q=termo, type="playlist", limit=1)
+            res_pl = sp.search(q=termo, type="playlist", limit=1, market="BR")
             itens_pl = (res_pl.get("playlists") or {}).get("items") or []
             itens_pl = [p for p in itens_pl if isinstance(p, dict) and p.get("uri")]
             if itens_pl:
@@ -309,12 +494,10 @@ def _tocar_via_web_api(termo: str) -> str | None:
                 log.info("[Spotify API] Tocando playlist: %s", nome_pl)
                 return f"Tocando a playlist {nome_pl} no Spotify."
 
-        res = sp.search(q=termo, type="track", limit=1)
-        faixas = (res.get("tracks") or {}).get("items") or []
-        if not faixas:
+        faixa, _ = _buscar_melhor_faixa_spotify(sp, termo, corretor_ia=corretor_ia)
+        if faixa is None:
             return f"Não encontrei nenhuma música para '{termo}' no Spotify."
 
-        faixa = faixas[0]
         uri = str(faixa["uri"])
         titulo = str(faixa.get("name", termo))
         artistas = faixa.get("artists") or []
@@ -411,18 +594,182 @@ def _tocar_via_atalho_teclado(termo: str) -> str:
 # =====================================================================
 # API PÚBLICA DO MÓDULO
 # =====================================================================
-def tocar_musica_spotify(nome_musica: str) -> str:
+def tocar_musica_spotify(
+    nome_musica: str,
+    corretor_ia: Callable[[str], str] | None = None,
+) -> str:
     limpo = (nome_musica or "").strip()
     if not limpo:
         return "Qual música você quer que eu coloque no Spotify?"
 
     # Nível 1: Web API (segundo plano, sem tirar o foco de jogos/VS Code)
-    resposta_api = _tocar_via_web_api(limpo)
+    resposta_api = _tocar_via_web_api(limpo, corretor_ia=corretor_ia)
     if resposta_api is not None:
         return resposta_api
 
     # Nível 2: Atalhos de teclado (zero coordenada fixa)
     return _tocar_via_atalho_teclado(limpo)
+
+
+def _obter_token_acesso_spotipy(sp: Any) -> str:
+    """Obtém o access token OAuth válido do auth_manager do Spotipy."""
+    auth_manager = getattr(sp, "auth_manager", None)
+    if auth_manager is None:
+        return ""
+    try:
+        token = auth_manager.get_access_token(as_dict=False)
+        return str(token or "").strip()
+    except TypeError:
+        info = auth_manager.get_access_token()
+        if isinstance(info, dict):
+            return str(info.get("access_token", "")).strip()
+        return str(info or "").strip()
+    except Exception as e:
+        log.warning("Falha ao obter token de acesso do Spotify: %s", e)
+        return ""
+
+
+def obter_musica_atual_spotify() -> str:
+    """Retorna o nome da música e artista que estão tocando agora no Spotify."""
+    sp = _obter_cliente_spotipy()
+    if sp is None:
+        return (
+            "A Spotify Web API não está configurada. "
+            "Coloque seu Spotify Client ID em CONFIG para eu consultar a música atual."
+        )
+
+    try:
+        atual = sp.current_user_playing_track()
+        if not atual or not atual.get("item"):
+            playback = sp.current_playback()
+            atual = playback if isinstance(playback, dict) else None
+
+        if not atual or not atual.get("item"):
+            return "Não tem nenhuma música tocando no seu Spotify agora."
+
+        item = atual["item"]
+        tocando = bool(atual.get("is_playing", False))
+        tipo = str(item.get("type", "track"))
+        titulo = str(item.get("name", "Faixa desconhecida"))
+
+        if tipo == "episode":
+            show = (item.get("show") or {}).get("name", "")
+            prefixo = "Está tocando o episódio" if tocando else "O Spotify está pausado no episódio"
+            return f"{prefixo} {titulo}, de {show}." if show else f"{prefixo} {titulo}."
+
+        artistas = [str(a.get("name", "")) for a in (item.get("artists") or []) if a.get("name")]
+        artista_str = ", ".join(artistas[:2])
+        album = str((item.get("album") or {}).get("name", ""))
+
+        prefixo = "Está tocando" if tocando else "O Spotify está pausado em"
+        if artista_str and album and album.lower() != titulo.lower():
+            return f"{prefixo} {titulo}, de {artista_str}, do álbum {album}."
+        if artista_str:
+            return f"{prefixo} {titulo}, de {artista_str}."
+        return f"{prefixo} {titulo}."
+    except Exception as e:
+        log.warning("Erro ao consultar música atual no Spotify: %s", e)
+        return "Não consegui consultar o que está tocando no Spotify agora."
+
+
+def adicionar_musica_fila_spotify(
+    nome_musica: str,
+    corretor_ia: Callable[[str], str] | None = None,
+) -> str:
+    """Busca uma faixa no Spotify e adiciona na fila de reprodução sem interromper a atual."""
+    termo = (nome_musica or "").strip()
+    if not termo:
+        return "Qual música você quer colocar na fila do Spotify?"
+
+    sp = _obter_cliente_spotipy()
+    if sp is None:
+        return (
+            "Para adicionar músicas na fila, configure seu Spotify Client ID em CONFIG "
+            "para ativar a Spotify Web API."
+        )
+
+    try:
+        dispositivo = _selecionar_dispositivo_spotify(sp)
+        if dispositivo is None:
+            return "Não encontrei nenhum dispositivo ativo do Spotify. Abra o Spotify primeiro."
+
+        faixa, _ = _buscar_melhor_faixa_spotify(sp, termo, corretor_ia=corretor_ia)
+        if faixa is None:
+            return f"Não encontrei nenhuma música para '{termo}' no Spotify."
+
+        uri = str(faixa["uri"])
+        titulo = str(faixa.get("name", termo))
+        artistas = faixa.get("artists") or []
+        artista = str(artistas[0].get("name", "")) if artistas else ""
+
+        sp.add_to_queue(uri=uri, device_id=str(dispositivo["id"]))
+        log.info("[Spotify API] Adicionada à fila: %s - %s", titulo, artista)
+        if artista:
+            return f"Adicionei {titulo}, de {artista}, à fila do Spotify."
+        return f"Adicionei {titulo} à fila do Spotify."
+    except Exception as e:
+        log.warning("Erro ao adicionar música na fila do Spotify: %s", e)
+        return "Não consegui adicionar essa música na fila do Spotify agora."
+
+
+def curtir_musica_atual_spotify() -> str:
+    """Salva a música atual nas Músicas Curtidas usando o endpoint PUT /me/library."""
+    sp = _obter_cliente_spotipy()
+    if sp is None:
+        return (
+            "Para curtir músicas pelo comando, configure seu Spotify Client ID em CONFIG "
+            "para ativar a Spotify Web API."
+        )
+
+    try:
+        atual = sp.current_user_playing_track()
+        if not atual or not atual.get("item"):
+            return "Não tem nenhuma música tocando no Spotify agora para curtir."
+
+        item = atual["item"]
+        uri = str(item.get("uri", "")).strip()
+        track_id = str(item.get("id", "")).strip()
+        titulo = str(item.get("name", "essa faixa"))
+        artistas = item.get("artists") or []
+        artista = str(artistas[0].get("name", "")) if artistas else ""
+
+        if not uri:
+            return "Essa faixa atual não possui URI válida do Spotify para salvar."
+
+        token = _obter_token_acesso_spotipy(sp)
+        if not token:
+            return "Não consegui validar sua sessão do Spotify. Tente autorizar novamente."
+
+        resp = requests.put(
+            "https://api.spotify.com/v1/me/library",
+            params={"uris": uri},
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=8,
+        )
+
+        if resp.status_code in (200, 201, 204):
+            log.info("[Spotify API] Música curtida via PUT /me/library: %s - %s", titulo, artista)
+            if artista:
+                return f"Curti {titulo}, de {artista}, e salvei na sua biblioteca."
+            return f"Curti {titulo} e salvei na sua biblioteca."
+
+        if resp.status_code == 403:
+            log.warning("[Spotify API] 403 ao curtir (permissão user-library-modify ausente): %s", resp.text)
+            return (
+                "Falta permissão para editar sua biblioteca do Spotify. "
+                "Apague o arquivo data/.spotify_cache e autorize a conta novamente."
+            )
+
+        if resp.status_code == 404 and track_id:
+            sp.current_user_saved_tracks_add([track_id])
+            log.info("[Spotify API] Música curtida via fallback /me/tracks: %s", titulo)
+            return f"Curti {titulo} no Spotify."
+
+        log.warning("[Spotify API] Erro HTTP %d ao curtir: %s", resp.status_code, resp.text)
+        return f"O Spotify recusou o pedido de curtir (erro {resp.status_code})."
+    except Exception as e:
+        log.warning("Erro ao curtir música atual no Spotify: %s", e)
+        return "Não consegui curtir a música atual no Spotify agora."
 
 
 def ajustar_volume_spotify(acao: str, nivel_porcentagem: int = -1) -> str:
@@ -527,6 +874,49 @@ def controlar_midia_windows(acao: str) -> str:
     USER32.keybd_event(tecla_vk, 0, 3, 0)
     return msg
 
+def _titulo_janela_spotify() -> str:
+    """Lê o título da janela principal do Spotify Desktop (funciona mesmo minimizado)."""
+    titulos: list[str] = []
+    WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def _callback(hwnd: int, _lparam: int) -> bool:
+        if hwnd and USER32.IsWindowVisible(hwnd):
+            tamanho = USER32.GetWindowTextLengthW(hwnd)
+            if tamanho > 0 and _obter_executavel_janela(hwnd) == "spotify.exe":
+                buf = ctypes.create_unicode_buffer(tamanho + 1)
+                USER32.GetWindowTextW(hwnd, buf, tamanho + 1)
+                texto = buf.value.strip()
+                if texto:
+                    titulos.append(texto)
+        return True
+
+    try:
+        USER32.EnumWindows(WNDENUMPROC(_callback), 0)
+    except Exception:
+        return ""
+    return titulos[0] if titulos else ""
+
+
+def esta_tocando_musica_spotify() -> bool:
+    """Retorna True enquanto houver música tocando no Spotify (via Web API ou título da janela)."""
+    caminho_cache = os.path.join(PASTA_DATA, ".spotify_cache")
+    if os.path.exists(caminho_cache):
+        sp = _obter_cliente_spotipy()
+        if sp is not None:
+            try:
+                atual = sp.current_user_playing_track()
+                if isinstance(atual, dict):
+                    return bool(atual.get("is_playing", False))
+                return False
+            except Exception as e:
+                log.debug("Monitor Spotify API falhou (%s) -> checando janela local.", e)
+
+    titulo = _titulo_janela_spotify()
+    if not titulo:
+        return False
+    if titulo.lower() in ("spotify", "spotify free", "spotify premium"):
+        return False
+    return " - " in titulo or " – " in titulo
 
 def detectar_pedido_musica(comando: str) -> tuple[bool, str]:
     cmd = normalizar_frase(comando)
@@ -536,6 +926,15 @@ def detectar_pedido_musica(comando: str) -> tuple[bool, str]:
         if any(f in cmd for f in lista_midia):
             return False, ""
     if "volume" in cmd:
+        return False, ""
+    cmd_sem_acento = remover_acentos(cmd)
+    if any(
+        termo in cmd_sem_acento
+        for termo in (
+            "na fila", "a fila", "que musica", "qual musica", "musica atual",
+            "curtir", "curte", "curta", "favoritar", "favorita", "curtidas",
+        )
+    ):
         return False, ""
 
     gatilhos_busca = ("música", "musica", "som", "spotify") + VERBOS_PEDIR_MUSICA

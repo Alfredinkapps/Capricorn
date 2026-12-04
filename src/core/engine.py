@@ -202,6 +202,19 @@ def loop_cerebro_capri(hud: CapriHUD, estado: dict, lock: threading.Lock):
             log.exception("Erro inesperado no loop principal")
             time.sleep(2)
 
+def loop_monitor_spotify(hud: CapriHUD):
+    """Atualiza hud.musica_tocando a cada 4s para manter o sprite de música enquanto o Spotify toca."""
+    try:
+        from system.spotify import esta_tocando_musica_spotify
+    except Exception:
+        return
+
+    while hud.rodando:
+        try:
+            hud.musica_tocando = bool(esta_tocando_musica_spotify())
+        except Exception:
+            hud.musica_tocando = False
+        time.sleep(4.0)
 
 def iniciar_capri(iniciar_em_segundo_plano: bool = False):
     """Inicializa os subsistemas, sobe as threads de controle e abre o HUD."""
@@ -279,4 +292,21 @@ def iniciar_capri(iniciar_em_segundo_plano: bool = False):
     )
     thread_ia.start()
     thread_texto.start()
-    app_hud.root.mainloop()
+    thread_spotify = threading.Thread(
+        target=loop_monitor_spotify,
+        args=(app_hud,),
+        daemon=True,
+    )
+    thread_spotify.start()
+    try:
+        from ai.personalidade import PERFIL_ADAPTATIVO, loop_vida_propria
+
+        thread_vida = threading.Thread(
+            target=loop_vida_propria,
+            args=(app_hud, estado_compartilhado, lock_execucao, PERFIL_ADAPTATIVO, memoria),
+            kwargs={"min_segundos": 1.0, "max_segundos": 600.0},
+            daemon=True,
+        )
+        thread_vida.start()
+    except Exception as e:
+        log.warning("Aviso ao iniciar modo vida própria: %s", e)

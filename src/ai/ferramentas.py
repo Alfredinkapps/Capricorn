@@ -220,6 +220,48 @@ def criar_ferramentas_capri(
             log.warning("[Tool] Erro Spotify: %s", e)
             return f"Não consegui tocar '{termo}' no Spotify: {e}"
 
+    def adicionar_musica_fila_spotify(busca: str) -> str:
+        """Busca uma música no Spotify e adiciona na fila de reprodução sem interromper a faixa atual."""
+        if spotify_control is None:
+            return "Módulo de controle do Spotify não está disponível."
+        termo = (busca or "").strip()
+        if not termo:
+            return "Informe o nome da música ou artista para adicionar à fila do Spotify."
+        try:
+            hud.atualizar_estado("SPOTIFY", "#A3E635", f"Na fila: {termo}")
+            resultado = spotify_control.adicionar_musica_fila_spotify(termo)
+            log.info("[Tool] adicionar_musica_fila_spotify -> '%s'", termo)
+            return str(resultado)
+        except Exception as e:
+            log.warning("[Tool] Erro fila Spotify: %s", e)
+            return f"Não consegui colocar '{termo}' na fila do Spotify: {e}"
+
+    def obter_musica_atual_spotify() -> str:
+        """Consulta qual música, artista e álbum estão tocando agora no Spotify do usuário."""
+        if spotify_control is None:
+            return "Módulo de controle do Spotify não está disponível."
+        try:
+            hud.atualizar_estado("SPOTIFY", "#A3E635", "Consultando música atual...")
+            resultado = spotify_control.obter_musica_atual_spotify()
+            log.info("[Tool] obter_musica_atual_spotify")
+            return str(resultado)
+        except Exception as e:
+            log.warning("[Tool] Erro música atual Spotify: %s", e)
+            return f"Não consegui consultar a música atual no Spotify: {e}"
+
+    def curtir_musica_atual_spotify() -> str:
+        """Curte e salva a música que está tocando agora nas Músicas Curtidas do Spotify."""
+        if spotify_control is None:
+            return "Módulo de controle do Spotify não está disponível."
+        try:
+            hud.atualizar_estado("SPOTIFY", "#A3E635", "Curtindo música atual...")
+            resultado = spotify_control.curtir_musica_atual_spotify()
+            log.info("[Tool] curtir_musica_atual_spotify")
+            return str(resultado)
+        except Exception as e:
+            log.warning("[Tool] Erro ao curtir no Spotify: %s", e)
+            return f"Não consegui curtir a música atual no Spotify: {e}"
+
     def controlar_midia(acao: str) -> str:
         """Controla a reprodução de mídia do Windows. Valores aceitos para acao: 'pausar', 'continuar', 'proxima', 'anterior'."""
         acao_limpa = remover_acentos((acao or "").strip().lower())
@@ -431,6 +473,9 @@ def criar_ferramentas_capri(
         fechar_aplicativo,
         listar_aplicativos_disponiveis,
         tocar_musica_spotify,
+        adicionar_musica_fila_spotify,
+        obter_musica_atual_spotify,
+        curtir_musica_atual_spotify,
         controlar_midia,
         ajustar_volume,
         analisar_tela_atual,

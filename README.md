@@ -1,136 +1,131 @@
-# CAPRI (Capricorn) — v0.3.1
+# CAPRI (Capricorn) — v0.4.0
 
-![Versão](https://img.shields.io/badge/vers%C3%A3o-v0.3.1-00FF99?style=for-the-badge)
-![Plataforma](https://img.shields.io/badge/plataforma-Windows-0078D6?style=for-the-badge&logo=windows)
-![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=for-the-badge&logo=python&logoColor=white)
-
-> **Sua assistente virtual para ações do dia a dia.**  
-> Interface HUD cyberpunk com sprites animados, reconhecimento de voz offline, visão de tela, busca na web, controle do Windows e personalidade própria.
+> **Sua assistente virtual cyberpunk com vida própria, voz natural, visão de tela e personalidade adaptativa.**
 
 ---
 
-## Novidades da v0.3.1
+## Novidades da v0.4.0
 
-- **Inicialização Silenciosa em Segundo Plano (`--startup`):** ao iniciar junto com o Windows, a Capri sobe direto na bandeja do sistema via `Capri.exe` ou `pythonw.exe`, sem abrir janela de terminal e sem disparar falas automáticas no boot.
-- **Controle de Energia do Windows:** novos comandos por voz, texto e *Function Calling* (`controlar_energia_pc`) para **desligar**, **reiniciar**, **bloquear a tela**, **suspender** e **cancelar desligamento agendado** (com suporte a tempo personalizado, ex.: *"desligar o PC em 10 minutos"*).
-- **Atalhos Globais do Windows:**
-  - `Alt + Espaço` — ativa a escuta de voz imediatamente (*Push-to-Talk*, sem precisar dizer *"Capri"*).
-  - `Alt + C` — traz o HUD à frente (mesmo minimizado na bandeja) e já foca a barra de texto.
-- **Personalidade Aprimorada:** novo perfil de conversa mais solto, afiado e natural, com temperatura dinâmica (`0.95` no papo livre e `0.78` ao acionar ferramentas) e ajustes de filtros aplicados também no modo fallback do Gemini.
-- **Estabilidade e Correções:**
-  - Logger adaptado para execução sem console (`sys.stderr` seguro em `pythonw.exe` e executáveis com `console=False`).
-  - Correção no encerramento por comando de voz (*"encerrar Capri"*).
-  - Ajuste do estado de inicialização do motor para respostas instantâneas na caixa de texto.
-  - Correção das URLs padrão do callback do Spotify e do download do modelo Vosk offline.
+* **Personalidade Adaptativa (`src/ai/personalidade.py`):** analisa o tom das suas mensagens em tempo real (afinidade persistente de `-100` a `+100` em `data/capri_perfil_usuario.json`). Espelha você: devolve sarcasmo e patada se você for grosso, ou fica doce, animada e carinhosa se você for atencioso (fazer carinho nela também sobe a afinidade).
+* **Modo Vida Própria (Reatividade):** timer aleatório entre **1 segundo e 10 minutos** para puxar papo espontaneamente com base no horário, na janela ativa do PC, se há música tocando e no humor atual — mantendo a pergunta no histórico para continuar a conversa quando você responder.
+* **Modo Livre 2.0 (Voo 360° & Teleporte Glitch):** fim dos saltinhos no chão. Agora a Capri levita e voa em qualquer direção da tela com rastro neon e se teletransporta com **glitch cromático + raios direcionais** (ao mudar de lugar, sentar na janela ativa ou ir para o canto inferior quando uma música começa).
+* **Spotify Web API Avançada (PKCE):** busca inteligente com ranqueamento (ignora *"do/da"*, evita covers/karaokês e usa correção fonética via Gemini para nomes em inglês ou juntos como *ANAVITÓRIA*), além de **adicionar à fila**, **consultar música atual** e **curtir música** (`PUT /me/library`).
+* **Animação Musical Procedural:** monitora o Spotify a cada 4 segundos e mantém o sprite musical ativo enquanto a faixa toca — com **pernas balançando**, ***head bob* na batida** e **notas flutuantes** tanto no HUD quanto parada no canto no Modo Livre.
 
 ---
 
-## Principais Recursos
+## O que a Capri pode fazer
 
-- **Voz Natural & Escuta Offline:** detecção local de voz na RAM com **Vosk** (com fallback para Google Speech) e síntese de voz via **Fish Audio API** (com fallback automático para **Edge TTS** e cache LRU de áudios).
-- **IA Multimodal & Function Calling:** suporte a **Google Gemini** (com execução automática de ferramentas do PC), **Claude** e **DeepSeek**, além de modo dedicado para geração de código copiável no balão lateral.
-- **Visão de Tela & Modo Observador:** analisa a tela atual sob demanda ou acompanha jogos e atividades em tempo real fazendo comentários.
-- **Busca Web Integrada:** pesquisa informações atualizadas na internet diretamente pelo comando de voz ou texto.
-- **Controle do PC & Spotify:** abre e fecha aplicativos cadastrados, controla volume e reprodução de mídia, integra com o Spotify e gerencia a energia do Windows.
-- **Memória Persistente (20 dias):** banco SQLite local (`data/`) que salva lembretes, contexto de conversas e acompanha eventos recentes citados por você.
-- **HUD Cyberpunk & Modo Livre:** janela flutuante personalizável com sprites animados, bandeja do sistema e modo livre na área de trabalho.
-- **Agente Autônomo (Reigns):** módulo experimental que lê a tela e joga *Reigns* automaticamente (segure `ESC` para parar).
-
----
-
-## Instalação Rápida (Windows — Recomendada)
-
-Não é necessário instalar Python para usar a versão compilada:
-
-1. Acesse a aba **[Releases](../../releases)** deste repositório e baixe o arquivo **`Capricorn-v0.3.1-Windows.zip`**.
-2. Extraia o conteúdo em uma pasta de sua preferência (ex.: `C:\Capri\`).
-3. Execute **`Capri.exe`**.
-4. Na primeira execução, clique no ícone de engrenagem (**CONFIG**) e insira sua chave de API (Gemini, Claude ou DeepSeek) e, opcionalmente, suas credenciais do Fish Audio e Spotify.
-
-> **Dica:** Em **CONFIG → SISTEMA**, ative **"Iniciar com o Windows"** para que a Capri inicie silenciosamente na bandeja sempre que você ligar o PC.
+| Recurso | Como funciona |
+| :--- | :--- |
+| **Voz & Escuta Offline** | Reconhecimento local em RAM via **Vosk** (fallback Google Speech) e síntese neural via **Fish Audio** (fallback gratuito **Edge TTS** com cache). |
+| **IA Multimodal & Ações** | Suporte a **Gemini** (com *Function Calling* para comandos compostos), **Claude** e **DeepSeek**, mais modo dedicado de código copiável. |
+| **Personalidade Viva** | Adapta o jeito de falar ao seu comportamento e puxa assunto sozinha em intervalos aleatórios. |
+| **HUD & Modo Livre** | Interface cyberpunk na bandeja do sistema ou solta na área de trabalho voando em 360°, sentando em janelas e teletransportando com glitch. |
+| **Spotify Integrado** | Toca faixas/playlists, ajusta volume (0–100%), consulta o que está tocando, adiciona à fila e curte músicas em segundo plano sem roubar foco. |
+| **Visão de Tela & Jogos** | Analisa a tela sob demanda (*"olha minha tela"*) ou ativa o **Modo Observador** para comentar seu jogo em tempo real. |
+| **Busca Web & Memória** | Pesquisa informações ao vivo na internet e mantém banco SQLite local com lembretes e contexto dos últimos **20 dias**. |
+| **Controle do Windows** | Abre/fecha apps, controla mídia e gerencia energia (**desligar**, **reiniciar**, **suspender**, **bloquear** e **cancelar**). |
+| **Agente Autônomo (*Reigns*)** | Módulo experimental que lê a tela e joga *Reigns* sozinho (segure `ESC` para parar). |
 
 ---
 
-## Executando pelo Código-Fonte (Desenvolvimento)
+## Instalação Rápida (Windows)
 
-### Pré-requisitos
-- Windows 10 ou 11
-- Python 3.11+
-- Microfone configurado no sistema
+### Opção 1: Executável (Recomendada — sem instalar Python)
+1. Baixe **`Capricorn-v0.4.0-Windows.zip`** na aba [**Releases**](../../releases) e extraia (ex.: `C:\Capri\`).
+2. Execute **`Capri.exe`**, clique em **CONFIG** (engrenagem) e insira suas chaves.
+3. *(Opcional)* Em **CONFIG → SISTEMA**, marque **"Iniciar com o Windows"** para arranque silencioso direto na bandeja (`--startup`, sem terminal nem fala no boot).
 
-### Passo a passo
-
+### Opção 2: Pelo Código-Fonte (Python 3.11+)
 ```powershell
-# 1. Clone o repositório
 git clone https://github.com/SEU_USUARIO/SEU_REPOSITORIO.git
 cd Capricorn
-
-# 2. Crie e ative o ambiente virtual
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-
-# 3. Instale as dependências
 pip install google-genai pygame pystray pillow vosk SpeechRecognition sounddevice edge-tts requests mss pyautogui pytweening spotipy pyinstaller
 
-# 4. Execute normalmente (com HUD visível)
+# Executar normalmente (com HUD)
 python src/main.py
 
-# 5. (Opcional) Execute silenciosamente em segundo plano, sem terminal
+# Ou silenciosamente em segundo plano (sem terminal)
 Start-Process .\.venv\Scripts\pythonw.exe -ArgumentList 'src/main.py', '--startup'
 ```
 
 ---
 
-## Atalhos e Exemplos de Comandos
+## Como conseguir e configurar as API Keys
 
-| Ação / Recurso | Atalho ou Exemplo de Comando |
-| :--- | :--- |
-| Falar direto (Push-to-Talk) | `Alt + Espaço` |
-| Abrir HUD e focar chat | `Alt + C` |
-| Chamar por voz | *"Capri, ..."* / *"Cap, ..."* / *"Capricórnio, ..."* |
-| Controlar energia do PC | *"Desligar o PC em 5 minutos"*, *"Cancelar desligamento"*, *"Bloquear tela"*, *"Reiniciar o computador"* |
-| Abrir / fechar apps | *"Abre o Spotify"*, *"Fecha o navegador"* |
-| Mídia e volume | *"Pausa a música"*, *"Próxima música"*, *"Aumenta o volume"* |
-| Visão de tela | *"Olha a minha tela"* / *"Ativa o modo observador"* |
-| Busca na web | *"Pesquisa na internet as notícias de hoje"* |
-| Encerrar a assistente | *"Encerrar Capri"* |
+Todas as chaves são inseridas diretamente no botão **CONFIG** do HUD e salvas apenas localmente na pasta `data/`. **Apenas uma IA é necessária** (Gemini é a recomendada por liberar ferramentas, visão e busca web); todas as demais são opcionais.
+
+### 1. Google Gemini *(Principal / Recomendada)*
+1. Acesse [aistudio.google.com](https://aistudio.google.com/) com sua conta Google.
+2. Clique em **Get API key** → **Create API key** e copie a chave gerada.
+3. Cole no campo **Gemini API Key** em **CONFIG**.
+
+### 2. Claude *(Opcional — IA alternativa)*
+1. Acesse [console.anthropic.com](https://console.anthropic.com/), vá em **API Keys** → **Create Key**.
+2. Cole em **Claude API Key** no painel **CONFIG** e troque o provedor para **Claude** quando quiser usar.
+
+### 3. DeepSeek *(Opcional — IA alternativa)*
+1. Acesse [platform.deepseek.com](https://platform.deepseek.com/), vá em **API keys** → **Create new API key**.
+2. Cole em **DeepSeek API Key** no painel **CONFIG** e selecione o provedor **DeepSeek**.
+
+### 4. Fish Audio *(Opcional — Voz Neural Customizada)*
+> *Sem esta chave, a Capri usa automaticamente a voz gratuita do **Edge TTS**.*
+1. Crie uma conta em [fish.audio](https://fish.audio/), abra a área **API** e gere sua chave.
+2. Escolha uma voz na biblioteca e copie o **Reference ID** (ID do modelo de voz).
+3. Cole a chave e o ID em **CONFIG**.
+
+### 5. Spotify Client ID *(Opcional — Controle em Segundo Plano)*
+> *Sem esta chave (ou sem Spotify Premium), a Capri usa automaticamente atalhos locais no Spotify Desktop.*
+1. Acesse [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) e clique em **Create app**.
+2. Preencha nome/descrição, marque **Web API** e adicione **exatamente** esta URL em **Redirect URIs**:
+   ```text
+   http://127.0.0.1:8888/callback
+   ```
+   *(Use `http://`, sem `/` no final e nunca use `localhost`.)*
+3. Clique em **Add** e depois em **Save** no final da página.
+4. Em **Settings**, copie apenas o **Client ID** *(não precisa do Client Secret — a Capri usa OAuth PKCE)* e cole em **CONFIG**.
+5. Peça uma música à Capri; o navegador abrirá uma única vez para você clicar em **Concordar**.
 
 ---
 
-## Estrutura do Projeto
+## Atalhos e Comandos Rápidos
+
+| Ação | Atalho ou Exemplo de Comando |
+| :--- | :--- |
+| **Push-to-Talk (falar direto)** | `Alt + Espaço` |
+| **Trazer HUD e focar chat** | `Alt + C` |
+| **Chamar por voz** | *"Capri, ..."* / *"Cap, ..."* / *"Capricórnio, ..."* |
+| **Spotify completo** | *"Toca [música]"*, *"Coloca [música] na fila"*, *"Que música tá tocando?"*, *"Curte essa música"* |
+| **Personalidade** | *"Como você tá comigo?"*, *"Resetar personalidade"* |
+| **Modo Livre** | *"Sair da caixa"* / *"Voltar pra caixa"* *(botão direito nela abre teleporte e ações)* |
+| **Visão & Web** | *"Olha minha tela"*, *"Ativar modo observador"*, *"Pesquisa na internet..."* |
+| **Energia & Apps** | *"Desligar o PC em 10 minutos"*, *"Cancelar desligamento"*, *"Bloquear tela"*, *"Abre o Discord"* |
+| **Encerrar assistente** | *"Encerrar Capri"* |
+
+---
+
+## Estrutura Resumida
 
 ```text
 Capricorn/
 ├── src/
-│   ├── main.py              # Ponto de entrada (suporte à flag --startup)
-│   ├── core/
-│   │   ├── config.py        # Configurações persistentes e registro de boot do Windows
-│   │   ├── engine.py        # Loop principal, threads de voz/texto e atalhos globais
-│   │   └── logger.py        # Log rotativo em data/capri.log (seguro para pythonw)
-│   ├── ai/
-│   │   ├── cerebro.py       # Roteador de comandos, prompts, safety settings e LLMs
-│   │   ├── ferramentas.py   # Ferramentas de Function Calling (apps, web, energia, visão)
-│   │   ├── memoria.py       # Memória persistente em SQLite (20 dias)
-│   │   └── visao.py         # Captura de tela (MSS) e Modo Observador
-│   ├── audio/
-│   │   ├── comandos.py      # Normalização de fala e detecção de wake-words
-│   │   └── voz.py           # Vosk offline, Fish Audio API, Edge TTS e cache de áudio
-│   ├── system/
-│   │   ├── apps.py          # Varredura e execução de aplicativos instalados
-│   │   ├── atalhos.py       # Atalhos globais Win32 (Alt+Espaço e Alt+C)
-│   │   └── spotify.py       # Integração com Spotify (PKCE e atalhos nativos)
-│   ├── ui/
-│   │   ├── hud.py           # Interface HUD cyberpunk, bandeja e painel de configurações
-│   │   └── modo_livre.py    # Modo livre na área de trabalho
-│   └── agents/
-│       └── reigns.py        # Agente autônomo para o jogo Reigns
-├── assets/                  # Sprites, ícones e recursos visuais
-├── bin/                     # Modelo Vosk offline (vosk-model-small-pt-0.3)
-└── data/                    # Configurações locais, chaves, memória e logs (ignorado pelo Git)
+│   ├── main.py              # Entrada principal (flag --startup)
+│   ├── core/                # config.py, engine.py (threads + monitor Spotify + vida própria), logger.py
+│   ├── ai/                  # cerebro.py, ferramentas.py, memoria.py, visao.py, personalidade.py
+│   ├── audio/               # comandos.py, voz.py (Vosk + Fish Audio + Edge TTS)
+│   ├── system/              # apps.py, atalhos.py, spotify.py (PKCE + busca ranqueada + curtir/fila)
+│   ├── ui/                  # hud.py (HUD + animação musical) e modo_livre.py (voo 360° + teleporte glitch)
+│   └── agents/              # reigns.py
+├── assets/                  # Sprites, ícones e notas musicais
+├── bin/                     # Modelo Vosk PT-BR offline
+└── data/                    # Chaves, cache Spotify, afinidade, memória SQLite e logs (local / ignorado no Git)
 ```
 
 ---
 
 ## Privacidade
 
-Todas as suas chaves de API, histórico de conversas, lembretes e logs ficam salvos **exclusivamente na pasta local `data/`** da sua máquina (ignorada pelo Git e excluída dos pacotes de release).
+Todas as suas API keys, cache OAuth do Spotify, perfil de afinidade, histórico de 20 dias e logs ficam salvos **exclusivamente na pasta local `data/`** da sua máquina (ignorada pelo Git e fora dos pacotes de release).

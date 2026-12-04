@@ -165,6 +165,8 @@ class GerenciadorSpritesCapri:
         self.mapa_arquivos: dict[str, str] = {}
         self.cache_tk: dict[str, ImageTk.PhotoImage] = {}
         self.cache_notas_tk: list[ImageTk.PhotoImage] = []
+        self.cache_musica_rgba: list[Image.Image] = []
+        self.cache_musica_tk: list[ImageTk.PhotoImage] = []
 
         self._extrair_zip_se_necessario()
         self._indexar_sprites()
@@ -278,7 +280,140 @@ class GerenciadorSpritesCapri:
                     pass
         return self.cache_notas_tk
 
+    def obter_quadros_musica_rgba(
+            self,
+            num_quadros: int = 12,
+            angulo_max: float = 12.0,
+            angulo_cabeca: float = 4.8,
+        ) -> list[Image.Image]:
+            """Gera em RAM os quadros do sprite de música com pernas balançando e cabeça curtindo a batida."""
+            if getattr(self, "cache_musica_rgba", None):
+                return self.cache_musica_rgba
 
+            caminho = self.obter_caminho("capri-music-window.png")
+            if not caminho or not os.path.exists(caminho):
+                return []
+
+            try:
+                rgba = Image.open(caminho).convert("RGBA")
+                bbox = rgba.getbbox()
+                if bbox:
+                    rgba = rgba.crop(bbox)
+
+                w, h = rgba.size
+                pad_x = max(14, int(w * 0.18))
+                pad_top = max(10, int(h * 0.10))
+                pad_bot = max(8, int(h * 0.08))
+                cw = w + pad_x * 2
+                ch = h + pad_top + pad_bot
+
+                base = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+                base.paste(rgba, (pad_x, pad_top))
+
+                def _pt(fx: float, fy: float) -> tuple[int, int]:
+                    return (pad_x + int(w * fx), pad_top + int(h * fy))
+
+                # Polígono da cabeça + fone + pontas do cabelo (preserva braço esquerdo e jaqueta no torso)
+                poly_cabeca = [
+                    (0, 0),
+                    (cw, 0),
+                    (cw, pad_top + int(h * 0.52)),
+                    _pt(0.64, 0.52),
+                    _pt(0.60, 0.345),
+                    _pt(0.36, 0.345),
+                    _pt(0.32, 0.365),
+                    (0, pad_top + int(h * 0.365)),
+                ]
+                # Pequena sobreposição no pescoço para nunca abrir fresta ao inclinar a cabeça
+                poly_cabeca_overlap = [
+                    (0, 0),
+                    (cw, 0),
+                    (cw, pad_top + int(h * 0.53)),
+                    _pt(0.63, 0.53),
+                    _pt(0.60, 0.365),
+                    _pt(0.36, 0.365),
+                    _pt(0.32, 0.375),
+                    (0, pad_top + int(h * 0.375)),
+                ]
+
+                mask_cab = Image.new("L", (cw, ch), 0)
+                ImageDraw.Draw(mask_cab).polygon(poly_cabeca_overlap, fill=255)
+
+                mask_torso = Image.new("L", (cw, ch), 255)
+                draw_torso = ImageDraw.Draw(mask_torso)
+                draw_torso.polygon(poly_cabeca, fill=0)
+
+                # Corte das pernas logo abaixo dos joelhos
+                y_corte = pad_top + int(h * 0.655)
+                y_overlap = pad_top + int(h * 0.630)
+                x_split = pad_x + int(w * 0.307)
+                x_limite_pernas = pad_x + int(w * 0.50)
+                draw_torso.rectangle((0, y_corte, x_limite_pernas, ch), fill=0)
+
+                r_b, g_b, b_b, a_b = base.split()
+                zero = Image.new("L", (cw, ch), 0)
+
+                cabeca = Image.merge("RGBA", (r_b, g_b, b_b, Image.composite(a_b, zero, mask_cab)))
+                torso = Image.merge("RGBA", (r_b, g_b, b_b, Image.composite(a_b, zero, mask_torso)))
+
+                perna_esq = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+                perna_esq.paste(base.crop((0, y_overlap, x_split, ch)), (0, y_overlap))
+
+                perna_dir = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+                perna_dir.paste(base.crop((x_split, y_overlap, x_limite_pernas, ch)), (x_split, y_overlap))
+
+                pivo_esq = (pad_x + w * 0.268, pad_top + h * 0.648)
+                pivo_dir = (pad_x + w * 0.345, pad_top + h * 0.652)
+                pivo_cabeca = (pad_x + w * 0.495, pad_top + h * 0.355)
+
+                quadros: list[Image.Image] = []
+                for i in range(num_quadros):
+                    fase = (2.0 * math.pi * i) / num_quadros
+
+                    # Pernas balançando em contratempo
+                    ang_esq = math.sin(fase) * angulo_max
+                    ang_dir = -math.sin(fase) * angulo_max
+
+                    # Cabeça inclinando de leve para os lados + balanço vertical ("head bob") no dobro da batida
+                    ang_cab = math.sin(fase + 0.35) * angulo_cabeca
+                    nod_cab_y = int(round((1.0 - math.cos(fase * 2.0)) * 0.5 * max(1.5, h * 0.022)))
+                    bob_torso_y = int(round((1.0 - math.cos(fase * 2.0)) * 0.5 * max(1.0, h * 0.010)))
+
+                    p_esq_rot = perna_esq.rotate(
+                        ang_esq, resample=Image.Resampling.BICUBIC, center=pivo_esq
+                    )
+                    p_dir_rot = perna_dir.rotate(
+                        ang_dir, resample=Image.Resampling.BICUBIC, center=pivo_dir
+                    )
+                    cab_rot = cabeca.rotate(
+                        ang_cab, resample=Image.Resampling.BICUBIC, center=pivo_cabeca
+                    )
+
+                    quadro = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+                    quadro.alpha_composite(p_dir_rot, (0, 0))
+                    quadro.alpha_composite(p_esq_rot, (0, 0))
+                    quadro.alpha_composite(torso, (0, bob_torso_y))
+                    quadro.alpha_composite(cab_rot, (0, nod_cab_y))
+                    quadros.append(quadro)
+
+                self.cache_musica_rgba = quadros
+                return self.cache_musica_rgba
+            except Exception as e:
+                log.warning("Aviso animação música: %s", e)
+                return []
+
+    def obter_quadros_musica_tk(self) -> list[ImageTk.PhotoImage]:
+        """Retorna os quadros animados da música já convertidos para PhotoImage do HUD."""
+        if getattr(self, "cache_musica_tk", None):
+            return self.cache_musica_tk
+
+        quadros_rgba = self.obter_quadros_musica_rgba()
+        fotos: list[ImageTk.PhotoImage] = []
+        for q in quadros_rgba:
+            redim = ImageOps.contain(q, self.tamanho_alvo, Image.Resampling.LANCZOS)
+            fotos.append(ImageTk.PhotoImage(redim))
+        self.cache_musica_tk = fotos
+        return self.cache_musica_tk
 # =====================================================================
 # 3. INTERFACE GRÁFICA PRINCIPAL + BALÃO DE FALA CYBERPUNK
 # =====================================================================
@@ -352,6 +487,7 @@ class CapriHUD:
         self.fim_expressao_idle = 0.0
         self.ate_quando_headpat = 0.0
         self.ate_quando_musica = 0.0
+        self.musica_tocando = False
         self.sprite_forcado = ""
         self.ate_quando_forcado = 0.0
 
@@ -1145,6 +1281,9 @@ class CapriHUD:
                 return "capri-sit_floor-thinking.png", ""
             return "capri-idle-thinking.png", ""
 
+        if self.musica_tocando:
+            return "capri-music-window.png", ""
+        
         pose_base = self._obter_sprite_pose_base()
         if pose_base == "capri-neutral.png":
             if self.etapa_piscar == 0 and agora >= self.proximo_piscar:
@@ -1216,7 +1355,14 @@ class CapriHUD:
                     )
 
             nome_sprite, efeito = self._selecionar_nome_sprite_atual()
-            foto_tk = self.sprites.obter_sprite_tk(nome_sprite, sobrepor_efeito=efeito)
+            foto_tk = None
+            if nome_sprite == "capri-music-window.png" and not efeito:
+                quadros_musica = self.sprites.obter_quadros_musica_tk()
+                if quadros_musica:
+                    idx_q = int(self.fase_onda * 0.9) % len(quadros_musica)
+                    foto_tk = quadros_musica[idx_q]
+            if foto_tk is None:
+                foto_tk = self.sprites.obter_sprite_tk(nome_sprite, sobrepor_efeito=efeito)
 
             if foto_tk is not None:
                 offset_resp = (

@@ -3,7 +3,13 @@ import sys
 import json
 import shutil
 import winreg
+import threading
 from typing import Any
+
+from core.logger import obter_logger
+
+log = obter_logger("config")
+_LOCK_CONFIG = threading.Lock()
 
 # Raiz do projeto (sobe 2 níveis a partir de src/core/config.py)
 if getattr(sys, "frozen", False):
@@ -55,9 +61,9 @@ def _migrar_config_antigo_se_necessario() -> None:
     if not os.path.exists(ARQUIVO_CONFIG) and os.path.exists(config_raiz):
         try:
             shutil.move(config_raiz, ARQUIVO_CONFIG)
-            print("  [Config]: capri_config.json migrado automaticamente para data/.")
+            log.info("capri_config.json migrado automaticamente para data/.")
         except Exception as e:
-            print(f"[Aviso Migração Config]: {e}")
+            log.warning("Aviso na migração de configuração: %s", e)
 
 
 def carregar_configuracoes() -> dict[str, Any]:
@@ -82,6 +88,15 @@ def carregar_configuracoes() -> dict[str, Any]:
         "apelidos_ativacao": ["capri", "cap", "capricornio"],
         "monitor_visao": 1,
         "modo_captura_visao": "auto",
+        "discord_ativo": True,
+        "discord_bot_token": "",
+        "discord_dono_id": "",
+        "discord_canal_id": "",
+        "discord_prefixo": "!",
+        "discord_voz_call_auto": True,
+        "discord_escuta_call_padrao": "capri",
+        "balao_mensagem_ativo": True,
+        "balao_vida_propria_ativo": False,
         "apps": {},
     }
     if not os.path.exists(ARQUIVO_CONFIG):
@@ -100,9 +115,33 @@ def carregar_configuracoes() -> dict[str, Any]:
 
 
 def salvar_configuracoes(config: dict[str, Any]) -> None:
-    try:
-        os.makedirs(PASTA_DATA, exist_ok=True)
-        with open(ARQUIVO_CONFIG, "w", encoding="utf-8") as f:
-            json.dump(config, f, indent=4, ensure_ascii=False)
-    except Exception as e:
-        print(f"[Erro ao salvar capri_config.json]: {e}")
+    """Salva data/capri_config.json de forma atômica e thread-safe."""
+    with _LOCK_CONFIG:
+        caminho_tmp = f"{ARQUIVO_CONFIG}.tmp"
+        try:
+            os.makedirs(PASTA_DATA, exist_ok=True)
+            with open(caminho_tmp, "w", encoding="utf-8") as f:
+                json.dump(config, f, indent=4, ensure_ascii=False)
+            os.replace(caminho_tmp, ARQUIVO_CONFIG)
+        except Exception as e:
+            log.error("Erro ao salvar capri_config.json: %s", e)
+            try:
+                if os.path.exists(caminho_tmp):
+                    os.remove(caminho_tmp)
+            except OSError:
+                pass
+
+
+def atualizar_configuracao(chave: str, valor: Any) -> dict[str, Any]:
+    with _LOCK_CONFIG:
+        cfg = carregar_configuracoes()
+        cfg[chave] = valor
+        caminho_tmp = f"{ARQUIVO_CONFIG}.tmp"
+        try:
+            os.makedirs(PASTA_DATA, exist_ok=True)
+            with open(caminho_tmp, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, indent=4, ensure_ascii=False)
+            os.replace(caminho_tmp, ARQUIVO_CONFIG)
+        except Exception as e:
+            log.error("Erro ao atualizar chave '%s' em capri_config.json: %s", chave, e)
+        return cfg

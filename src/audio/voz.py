@@ -4,6 +4,7 @@ import math
 import time
 import json
 import queue
+import random
 import zipfile
 import hashlib
 import asyncio
@@ -55,6 +56,11 @@ RESPOSTAS_CHAMADA = [
 
 SESSAO_HTTP = requests.Session()
 _REGEX_NOME_CACHE = re.compile(r"[^a-zA-Z0-9]")
+_REGEX_ESPACOS = re.compile(r"\s+")
+_REGEX_SPLIT_FRASES = re.compile(r"(?<=[.!?…])\s+")
+_REGEX_SPLIT_CLAUSULAS = re.compile(r"(?<=[,;:])\s+")
+_REGEX_BLOCO_CODIGO = re.compile(r"```.*?```", flags=re.DOTALL)
+_REGEX_MARKDOWN = re.compile(r"[*_`#]+")
 _MODELO_VOSK_MEMORIA = None
 _VOSK_FALHOU_CARGA = False
 _LOCK_LIMPEZA_CACHE = threading.Lock()
@@ -155,7 +161,7 @@ def obter_modelo_vosk():
         nome_pasta = "vosk-model-pt-fb-v0.1.1-20220516_2113"
     else:
         nome_pasta = "vosk-model-small-pt-0.3"
-    url_modelo = f"[https://alphacephei.com/vosk/models/](https://alphacephei.com/vosk/models/){nome_pasta}.zip"
+    url_modelo = f"https://alphacephei.com/vosk/models/{nome_pasta}.zip"
 
     candidatos = [
         os.path.join(PASTA_PROJETO, "bin", nome_pasta),
@@ -341,11 +347,11 @@ def _sintetizar_para_arquivo(
 
 def _dividir_em_frases(texto: str, max_chars: int = 210) -> list[str]:
     """Quebra respostas longas em blocos naturais por frase para reduzir a latência inicial da fala."""
-    limpo = re.sub(r"\s+", " ", (texto or "").strip())
+    limpo = _REGEX_ESPACOS.sub(" ", (texto or "").strip())
     if not limpo:
         return []
 
-    partes_brutas = [p.strip() for p in re.split(r"(?<=[.!?…])\s+", limpo) if p.strip()]
+    partes_brutas = [p.strip() for p in _REGEX_SPLIT_FRASES.split(limpo) if p.strip()]
     if not partes_brutas:
         return [limpo]
 
@@ -354,7 +360,7 @@ def _dividir_em_frases(texto: str, max_chars: int = 210) -> list[str]:
         if len(p) <= max_chars:
             expandidas.append(p)
             continue
-        sub_partes = [s.strip() for s in re.split(r"(?<=[,;:])\s+", p) if s.strip()]
+        sub_partes = [s.strip() for s in _REGEX_SPLIT_CLAUSULAS.split(p) if s.strip()]
         atual = ""
         for sub in sub_partes:
             if not atual:
@@ -431,7 +437,7 @@ def _reproduzir_arquivo_com_lipsync(hud: CapriHUD, arquivo_audio: str) -> bool:
             hud.nivel_voz = 0.08
         else:
             hud.nivel_voz = min(
-                1.0, cadencia_silaba * 1.15 + float(np.random.uniform(0.0, 0.15))
+                1.0, cadencia_silaba * 1.15 + random.uniform(0.0, 0.15)
             )
         relogio.tick(22)
 
@@ -524,7 +530,12 @@ def _falar_em_fila_por_frase(hud: CapriHUD, blocos: list[str]) -> None:
         hud.nivel_voz = 0.0
 
 
-def falar(hud: CapriHUD, texto: str, usar_cache: bool = True) -> None:
+def falar(
+    hud: CapriHUD,
+    texto: str,
+    usar_cache: bool = True,
+    abrir_balao_auto: bool | None = None,
+) -> None:
     """Exibe a resposta formatada no Balão de Fala e reproduz a versão limpa por voz."""
     texto_exibicao = (texto or "").strip()
     if not texto_exibicao:
@@ -533,14 +544,12 @@ def falar(hud: CapriHUD, texto: str, usar_cache: bool = True) -> None:
     log.info("CAPRI: %s", texto_exibicao)
 
     if hasattr(hud, "mostrar_balao_fala"):
-        hud.mostrar_balao_fala(texto_exibicao)
+        hud.mostrar_balao_fala(texto_exibicao, permitir_auto=abrir_balao_auto)
 
     tem_codigo = "```" in texto_exibicao
-    texto_sem_codigo = re.sub(
-        r"```.*?```", " Enviei o código no balão de fala. ", texto_exibicao, flags=re.DOTALL
-    )
-    texto_fala = re.sub(r"[*_`#]+", "", texto_sem_codigo)
-    texto_fala = re.sub(r"\s+", " ", texto_fala).strip()
+    texto_sem_codigo = _REGEX_BLOCO_CODIGO.sub(" Enviei o código no balão de fala. ", texto_exibicao)
+    texto_fala = _REGEX_MARKDOWN.sub("", texto_sem_codigo)
+    texto_fala = _REGEX_ESPACOS.sub(" ", texto_fala).strip()
     if not texto_fala and tem_codigo:
         texto_fala = "Enviei o código pronto no balão de fala."
 

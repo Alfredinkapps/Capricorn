@@ -83,7 +83,7 @@ CORRECOES_FONETICAS = {
     r"\bdes\s*corte\b": "discord",
     r"\bdiz\s*corte\b": "discord",
 
-    # Navegadores e Sistema
+    # Navegadores, Sites e Sistema
     r"\bfire\s*fox\b": "firefox",
     r"\bfai\s*fox\b": "firefox",
     r"\bfai\s*foco\b": "firefox",
@@ -91,6 +91,13 @@ CORRECOES_FONETICAS = {
     r"\bcrome\b": "chrome",
     r"\bcromo\b": "chrome",
     r"\bgugou\s*crome\b": "chrome",
+    r"\bgugou\b": "google",
+    r"\byou\s*tube\b": "youtube",
+    r"\biu\s*tube\b": "youtube",
+    r"\biutubi\b": "youtube",
+    r"\byoutubi\b": "youtube",
+    r"\bgit\s*hub\b": "github",
+    r"\bchat\s*g\s*p\s*t\b": "chatgpt",
     r"\bcom\s*figura\s*s[oõ]es\b": "configurações",
     r"\bconfigura\s*s[oõ]es\b": "configurações",
 }

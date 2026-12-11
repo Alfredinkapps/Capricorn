@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import Any
 import requests
 
-from core.config import PASTA_DATA, carregar_configuracoes
+from core.config import ARQUIVO_CONFIG, PASTA_DATA, carregar_configuracoes
 from core.logger import obter_logger
 from audio.comandos import (
     PADROES_MUSICA_DIRETO,
@@ -43,6 +43,26 @@ KERNEL32 = ctypes.windll.kernel32
 _CLIENTE_SPOTIFY: Any = None
 _ULTIMO_CLIENT_ID = ""
 _ULTIMO_REDIRECT_URI = ""
+_ULTIMO_CONFIG_MTIME = -1.0
+_WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+_REGEX_NAO_ALNUM = re.compile(r"[^a-z0-9\s]")
+_REGEX_ESPACOS = re.compile(r"\s+")
+_REGEX_PARENTESES = re.compile(r"\s*[\(\[].*?[\)\]]")
+_REGEX_SUFIXO_FAIXA = re.compile(
+    r"\s*-\s*(?:ao vivo|live|remaster.*|acoustic|ac[uú]stic[oa]|remix|radio edit|single version).*$",
+    flags=re.IGNORECASE,
+)
+_REGEX_PREFIXO_MUSICA = re.compile(
+    r"^(?:pra\s+mim|para\s+mim|a\s+m[uú]sica|o\s+som|m[uú]sica|som)\s+",
+    flags=re.IGNORECASE,
+)
+_REGEX_SUFIXO_PEDIDO = re.compile(
+    r"\s+(?:no\s+spotify|na\s+fila(?:\s+do\s+spotify)?|pra\s+tocar|para\s+tocar|por\s+favor|pfv)$",
+    flags=re.IGNORECASE,
+)
+_REGEX_SEPARADOR_ARTISTA = re.compile(
+    r"\s+(?:do|da|dos|das|de|by)\s+|\s+-\s+", flags=re.IGNORECASE
+)
 
 
 class _RECT(ctypes.Structure):
@@ -175,7 +195,6 @@ def _obter_executavel_janela(hwnd: int) -> str:
 
 def encontrar_janela_spotify() -> int:
     janelas_spotify: list[int] = []
-    WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
 
     def _callback(hwnd: int, _lparam: int) -> bool:
         if hwnd and USER32.IsWindowVisible(hwnd) and USER32.GetWindowTextLengthW(hwnd) > 0:
@@ -184,9 +203,10 @@ def encontrar_janela_spotify() -> int:
             if (rect.right - rect.left) > 300 and (rect.bottom - rect.top) > 300:
                 if _obter_executavel_janela(hwnd) == "spotify.exe":
                     janelas_spotify.append(int(hwnd))
+                    return False  # Para na primeira janela principal encontrada
         return True
 
-    USER32.EnumWindows(WNDENUMPROC(_callback), 0)
+    USER32.EnumWindows(_WNDENUMPROC(_callback), 0)
     return janelas_spotify[0] if janelas_spotify else 0
 
 
@@ -210,12 +230,21 @@ def _forcar_foco_janela(hwnd: int) -> None:
 # NÍVEL 1: SPOTIFY WEB API (SPOTIPY + OAUTH PKCE SEM CLIENT_SECRET)
 # =====================================================================
 def _obter_cliente_spotipy() -> Any:
-    """Inicializa e reutiliza o cliente Spotipy PKCE se spotify_client_id estiver configurado."""
-    global _CLIENTE_SPOTIFY, _ULTIMO_CLIENT_ID, _ULTIMO_REDIRECT_URI
+    """Inicializa e reutiliza o cliente Spotipy PKCE sem reler o JSON do disco a cada polling."""
+    global _CLIENTE_SPOTIFY, _ULTIMO_CLIENT_ID, _ULTIMO_REDIRECT_URI, _ULTIMO_CONFIG_MTIME
 
     if not SPOTIPY_DISPONIVEL or spotipy is None or SpotifyPKCE is None:
         return None
 
+    try:
+        mtime_atual = os.path.getmtime(ARQUIVO_CONFIG) if os.path.exists(ARQUIVO_CONFIG) else 0.0
+    except OSError:
+        mtime_atual = 0.0
+
+    if mtime_atual == _ULTIMO_CONFIG_MTIME:
+        return _CLIENTE_SPOTIFY
+
+    _ULTIMO_CONFIG_MTIME = mtime_atual
     cfg = carregar_configuracoes()
     client_id = str(cfg.get("spotify_client_id", "")).strip()
     redirect_uri = (
@@ -290,40 +319,23 @@ def _selecionar_dispositivo_spotify(sp: Any) -> dict[str, Any] | None:
 
 def _norm_busca(texto: str) -> str:
     s = remover_acentos((texto or "").lower())
-    s = re.sub(r"[^a-z0-9\s]", " ", s)
-    return re.sub(r"\s+", " ", s).strip()
+    s = _REGEX_NAO_ALNUM.sub(" ", s)
+    return _REGEX_ESPACOS.sub(" ", s).strip()
 
 
 def _limpar_titulo_faixa(nome: str) -> str:
-    limpo = re.sub(r"\s*[\(\[].*?[\)\]]", "", nome or "")
-    limpo = re.sub(
-        r"\s*-\s*(?:ao vivo|live|remaster.*|acoustic|ac[uú]stic[oa]|remix|radio edit|single version).*$",
-        "",
-        limpo,
-        flags=re.IGNORECASE,
-    )
+    limpo = _REGEX_PARENTESES.sub("", nome or "")
+    limpo = _REGEX_SUFIXO_FAIXA.sub("", limpo)
     return _norm_busca(limpo)
 
 
 def _separar_musica_e_artista(termo: str) -> tuple[str, str]:
     limpo = (termo or "").strip(" .,!?\"'")
-    limpo = re.sub(
-        r"^(?:pra\s+mim|para\s+mim|a\s+m[uú]sica|o\s+som|m[uú]sica|som)\s+",
-        "",
-        limpo,
-        flags=re.IGNORECASE,
-    )
+    limpo = _REGEX_PREFIXO_MUSICA.sub("", limpo)
     for _ in range(2):
-        limpo = re.sub(
-            r"\s+(?:no\s+spotify|na\s+fila(?:\s+do\s+spotify)?|pra\s+tocar|para\s+tocar|por\s+favor|pfv)$",
-            "",
-            limpo,
-            flags=re.IGNORECASE,
-        ).strip()
+        limpo = _REGEX_SUFIXO_PEDIDO.sub("", limpo).strip()
 
-    matches = list(
-        re.finditer(r"\s+(?:do|da|dos|das|de|by)\s+|\s+-\s+", limpo, flags=re.IGNORECASE)
-    )
+    matches = list(_REGEX_SEPARADOR_ARTISTA.finditer(limpo))
     if matches:
         m = matches[-1]
         musica = limpo[:m.start()].strip(" -.,!?")
@@ -877,7 +889,6 @@ def controlar_midia_windows(acao: str) -> str:
 def _titulo_janela_spotify() -> str:
     """Lê o título da janela principal do Spotify Desktop (funciona mesmo minimizado)."""
     titulos: list[str] = []
-    WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
 
     def _callback(hwnd: int, _lparam: int) -> bool:
         if hwnd and USER32.IsWindowVisible(hwnd):
@@ -888,10 +899,11 @@ def _titulo_janela_spotify() -> str:
                 texto = buf.value.strip()
                 if texto:
                     titulos.append(texto)
+                    return False  # Para imediatamente ao encontrar a janela do Spotify
         return True
 
     try:
-        USER32.EnumWindows(WNDENUMPROC(_callback), 0)
+        USER32.EnumWindows(_WNDENUMPROC(_callback), 0)
     except Exception:
         return ""
     return titulos[0] if titulos else ""
@@ -933,6 +945,7 @@ def detectar_pedido_musica(comando: str) -> tuple[bool, str]:
         for termo in (
             "na fila", "a fila", "que musica", "qual musica", "musica atual",
             "curtir", "curte", "curta", "favoritar", "favorita", "curtidas",
+            "no youtube", "do youtube", "pelo youtube", "no yt",
         )
     ):
         return False, ""

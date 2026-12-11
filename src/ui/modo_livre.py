@@ -43,6 +43,8 @@ class CapriModoLivre:
 
     # Paleta Cyberpunk Edgerunners (estrias rosa/crimson + raios verde/ciano)
     CORES_GLITCH = ("#FF0055", "#FF1E6E", "#FF4D88", "#39FF14", "#00F5D4")
+    _LUT_ALFA_110 = [255 if p >= 110 else 0 for p in range(256)]
+    _LUT_ALFA_115 = [255 if p >= 115 else 0 for p in range(256)]
 
     def __init__(self, hud):
         self.hud = hud
@@ -96,11 +98,19 @@ class CapriModoLivre:
         self._clique_inicio_y = 0
         self._arrastou = False
 
-        # Caches de sprites recortados, RGBA base, quadros de música e notas musicais
+        # Caches de sprites recortados, RGBA base, quadros de música, notas musicais e renderização
         self._cache_sprites = {}
         self._cache_rgba_base = {}
         self._cache_notas_pet = []
         self._cache_musica_pet = {}
+        self._area_util_cache: tuple[int, int, int, int] | None = None
+        self._area_util_ts = 0.0
+        self._ultima_pos_geom: tuple[int, int] | None = None
+        self._id_sprite_pet: int | None = None
+        self._foto_pet_ref: ImageTk.PhotoImage | None = None
+        self._ids_notas_pet: list[int] = []
+        self._notas_pet_visiveis = False
+        self._tem_rastro_voo = False
 
         self._pid_atual = os.getpid()
         self._user32 = ctypes.windll.user32
@@ -174,12 +184,19 @@ class CapriModoLivre:
     # =====================================================================
     # 1. LEITURA DE MONITOR E JANELAS DO WINDOWS (NATIVO VIA CTYPES)
     # =====================================================================
-    def _obter_area_util(self) -> tuple[int, int, int, int]:
-        """Retorna (left, top, right, bottom) excluindo a barra de tarefas."""
+    def _obter_area_util(self, forcar: bool = False) -> tuple[int, int, int, int]:
+        """Retorna (left, top, right, bottom) excluindo a barra de tarefas (com cache de 2s)."""
+        agora = time.time()
+        if not forcar and self._area_util_cache is not None and (agora - self._area_util_ts) < 2.0:
+            return self._area_util_cache
         rect = RECT()
         if self._user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
-            return rect.left, rect.top, rect.right, rect.bottom
-        return 0, 0, self.hud.root.winfo_screenwidth(), self.hud.root.winfo_screenheight() - 48
+            res = (rect.left, rect.top, rect.right, rect.bottom)
+        else:
+            res = (0, 0, self.hud.root.winfo_screenwidth(), self.hud.root.winfo_screenheight() - 48)
+        self._area_util_cache = res
+        self._area_util_ts = agora
+        return res
 
     def _obter_rect_janela(self, hwnd) -> tuple[int, int, int, int] | None:
         """Obtém a borda visível real da janela (sem sombra invisível do Windows 10/11)."""
@@ -235,7 +252,7 @@ class CapriModoLivre:
     def _rgba_para_chroma_tk(self, rgba: Image.Image) -> ImageTk.PhotoImage:
         """Converte uma imagem RGBA para PhotoImage com fundo chroma-key limpo."""
         _, _, _, alfa = rgba.split()
-        mascara = alfa.point([255 if p >= 110 else 0 for p in range(256)])
+        mascara = alfa.point(self._LUT_ALFA_110)
         fundo = Image.new("RGB", rgba.size, self.CHROMA_RGB)
         fundo.paste(rgba.convert("RGB"), (0, 0), mascara)
         return ImageTk.PhotoImage(fundo)
@@ -258,7 +275,8 @@ class CapriModoLivre:
             return None
 
         try:
-            rgba = Image.open(caminho).convert("RGBA")
+            with Image.open(caminho) as raw_pet:
+                rgba = raw_pet.convert("RGBA")
             bbox = rgba.getbbox()
             if bbox:
                 rgba = rgba.crop(bbox)
@@ -266,7 +284,8 @@ class CapriModoLivre:
             if efeito:
                 cam_ef = self.hud.sprites.obter_caminho(efeito)
                 if cam_ef and os.path.exists(cam_ef):
-                    ef = Image.open(cam_ef).convert("RGBA")
+                    with Image.open(cam_ef) as raw_ef:
+                        ef = raw_ef.convert("RGBA")
                     ef_bbox = ef.getbbox()
                     if ef_bbox:
                         ef = ef.crop(ef_bbox)
@@ -423,7 +442,8 @@ class CapriModoLivre:
             if not caminho or not os.path.exists(caminho):
                 continue
             try:
-                rgba = Image.open(caminho).convert("RGBA")
+                with Image.open(caminho) as raw_nota:
+                    rgba = raw_nota.convert("RGBA")
                 bbox = rgba.getbbox()
                 if bbox:
                     rgba = rgba.crop(bbox)
@@ -452,7 +472,7 @@ class CapriModoLivre:
                 Image.Resampling.LANCZOS,
             )
             _, _, _, alfa = rgba.split()
-            mascara = alfa.point([255 if p >= 115 else 0 for p in range(256)])
+            mascara = alfa.point(self._LUT_ALFA_115)
             fundo = Image.new("RGB", (self.largura, self.altura), self.CHROMA_RGB)
             px = (self.largura - rgba.width) // 2
             py = self.altura - rgba.height
@@ -779,6 +799,12 @@ class CapriModoLivre:
         self.vx = 0.0
         self.vy = 0.0
         self.tempo_proxima_decisao = time.time() + 2.2
+        self._ultima_pos_geom = None
+        self._id_sprite_pet = None
+        self._foto_pet_ref = None
+        self._ids_notas_pet = []
+        self._notas_pet_visiveis = False
+        self._tem_rastro_voo = False
 
         self.hud._reposicionar_balao()
         self._loop_fisica()
@@ -799,6 +825,12 @@ class CapriModoLivre:
         self.win = None
         self.canvas = None
         self.hwnd_alvo = None
+        self._ultima_pos_geom = None
+        self._id_sprite_pet = None
+        self._foto_pet_ref = None
+        self._ids_notas_pet = []
+        self._notas_pet_visiveis = False
+        self._tem_rastro_voo = False
 
         self.hud.root.deiconify()
         self.hud.root.lift()
@@ -855,7 +887,9 @@ class CapriModoLivre:
             self.x = float(event.x_root - self._drag_offset_x)
             self.y = float(event.y_root - self._drag_offset_y)
             if self.win:
-                self.win.geometry(f"+{int(self.x)}+{int(self.y)}")
+                pos_drag = (int(self.x), int(self.y))
+                self._ultima_pos_geom = pos_drag
+                self.win.geometry(f"+{pos_drag[0]}+{pos_drag[1]}")
             self.hud._reposicionar_balao()
 
     def _soltar_pet(self, event):
@@ -1008,7 +1042,7 @@ class CapriModoLivre:
 
             if usar_tela[0]:
                 self.hud.enviar_comando_texto(
-                    f"{txt} olha minha tela", legenda_exibicao=f'Você [TELA]: "{txt}"'
+                    f"/tela {txt}", legenda_exibicao=f'Você [TELA]: "{txt}"'
                 )
             else:
                 self.hud.enviar_comando_texto(txt)
@@ -1174,6 +1208,14 @@ class CapriModoLivre:
                     # Fim do teleporte
                     self._fechar_overlay_raio()
                     self._foto_glitch_ref = None
+                    if self.canvas is not None:
+                        self.canvas.delete("all")
+                    self._id_sprite_pet = None
+                    self._foto_pet_ref = None
+                    self._ids_notas_pet = []
+                    self._notas_pet_visiveis = False
+                    self._tem_rastro_voo = False
+                    self._ultima_pos_geom = None
                     self.x, self.y = self._tp_destino
                     self.olhando_esquerda = self._tp_olhar_final
                     self.estado_fisica = self._tp_estado_final
@@ -1277,9 +1319,13 @@ class CapriModoLivre:
                     else:
                         self._pular_para_janela_ativa()
 
-            self.win.geometry(f"+{int(self.x)}+{int(self.y) + flutuacao_y}")
+            pos_atual = (int(self.x), int(self.y) + flutuacao_y)
+            moveu = pos_atual != self._ultima_pos_geom
+            if moveu:
+                self._ultima_pos_geom = pos_atual
+                self.win.geometry(f"+{pos_atual[0]}+{pos_atual[1]}")
 
-            # --- Renderização do sprite, partículas de voo e notas musicais ---
+            # --- Renderização persistente do sprite, partículas de voo e notas musicais ---
             nome_sprite, efeito = self._escolher_sprite_atual()
             foto = None
             if nome_sprite == "capri-music-window.png" and not efeito:
@@ -1296,13 +1342,12 @@ class CapriModoLivre:
                 )
 
             if foto and self.canvas is not None:
-                self.canvas.delete("all")
-
                 # Rastro digital sutil atrás dela enquanto voa
-                if self.estado_fisica == "VOANDO" and math.hypot(self.vx, self.vy) > 1.0:
-                    mag_v = math.hypot(self.vx, self.vy)
-                    tx = -self.vx / mag_v
-                    ty = -self.vy / mag_v
+                vel_voo = math.hypot(self.vx, self.vy) if self.estado_fisica == "VOANDO" else 0.0
+                if vel_voo > 1.0:
+                    self.canvas.delete("rastro_voo")
+                    tx = -self.vx / vel_voo
+                    ty = -self.vy / vel_voo
                     cx = self.largura * 0.5
                     cy = self.altura * 0.62
                     for p_i in range(3):
@@ -1311,21 +1356,47 @@ class CapriModoLivre:
                         py_p = cy + ty * dist_p + random.uniform(-12.0, 12.0)
                         cor_p = ("#FF0055", "#39FF14", "#00F5D4")[p_i % 3]
                         self.canvas.create_rectangle(
-                            px_p, py_p, px_p + random.randint(5, 13), py_p + 2, fill=cor_p, outline=""
+                            px_p, py_p, px_p + random.randint(5, 13), py_p + 2,
+                            fill=cor_p, outline="", tags="rastro_voo",
                         )
+                    self.canvas.tag_lower("rastro_voo")
+                    self._tem_rastro_voo = True
+                elif self._tem_rastro_voo:
+                    self.canvas.delete("rastro_voo")
+                    self._tem_rastro_voo = False
 
-                self.canvas.create_image(self.largura // 2, self.altura // 2, image=foto)
+                if self._id_sprite_pet is None:
+                    self._id_sprite_pet = self.canvas.create_image(
+                        self.largura // 2, self.altura // 2, image=foto, tags="sprite_pet"
+                    )
+                    self._foto_pet_ref = foto
+                elif foto is not self._foto_pet_ref:
+                    self.canvas.itemconfigure(self._id_sprite_pet, image=foto)
+                    self._foto_pet_ref = foto
 
                 if nome_sprite == "capri-music-window.png":
                     self.fase_notas += 0.16
                     notas = self._obter_notas_musicais_pet()
-                    for idx, nota_tk in enumerate(notas):
+                    if len(self._ids_notas_pet) != len(notas):
+                        self.canvas.delete("notas_pet")
+                        self._ids_notas_pet = [
+                            self.canvas.create_image(0, 0, image=nota_tk, tags="notas_pet")
+                            for nota_tk in notas
+                        ]
+                    for idx, nota_id in enumerate(self._ids_notas_pet):
                         ang = self.fase_notas + idx * 1.55
                         nx = 28 + (idx * 42) + int(math.sin(ang) * 9)
                         ny = 28 + int(math.cos(ang * 0.9) * 11) + (idx % 2) * 12
-                        self.canvas.create_image(nx, ny, image=nota_tk)
+                        self.canvas.coords(nota_id, nx, ny)
+                        if not self._notas_pet_visiveis:
+                            self.canvas.itemconfigure(nota_id, state="normal")
+                    self._notas_pet_visiveis = True
+                elif self._notas_pet_visiveis:
+                    for nota_id in self._ids_notas_pet:
+                        self.canvas.itemconfigure(nota_id, state="hidden")
+                    self._notas_pet_visiveis = False
 
-            if self.hud.balao_aberto:
+            if moveu and self.hud.balao_aberto:
                 self.hud._reposicionar_balao()
 
         except Exception as e:

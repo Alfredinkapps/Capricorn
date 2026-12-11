@@ -33,11 +33,16 @@ STOPWORDS_PT = {
 }
 
 
+_REGEX_FENCE_INICIO = re.compile(r"^```(?:json)?\s*")
+_REGEX_FENCE_FIM = re.compile(r"\s*```$")
+_REGEX_TERMOS_BUSCA = re.compile(r"[a-zA-ZáéíóúâêôãõçÁÉÍÓÚÂÊÔÃÕÇ0-9]{4,}")
+
+
 def _limpar_json_bruto(texto: str) -> str:
     txt = (texto or "").strip()
     if txt.startswith("```"):
-        txt = re.sub(r"^```(?:json)?\s*", "", txt)
-        txt = re.sub(r"\s*```$", "", txt)
+        txt = _REGEX_FENCE_INICIO.sub("", txt)
+        txt = _REGEX_FENCE_FIM.sub("", txt)
     return txt.strip()
 
 
@@ -51,6 +56,11 @@ class MemoriaCapri:
         self._ultima_limpeza_ts = 0.0
         self.conn = sqlite3.connect(self.caminho_db, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        try:
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA synchronous=NORMAL")
+        except Exception:
+            pass
         self._criar_tabelas()
         self.limpar_memorias_antigas(forcar=True)
 
@@ -101,6 +111,12 @@ class MemoriaCapri:
                     criado_em REAL NOT NULL
                 )
             """)
+
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_conversas_criado_em ON conversas(criado_em)")
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_eventos_pendentes ON eventos_usuario(perguntado, perguntar_apos)"
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_reigns_run_id ON reigns_jogadas(run_id)")
 
             self.conn.commit()
 
@@ -177,9 +193,7 @@ class MemoriaCapri:
             # Lembranças relacionadas por palavras-chave (até 20 dias atrás)
             termos = [
                 p
-                for p in re.findall(
-                    r"[a-zA-ZáéíóúâêôãõçÁÉÍÓÚÂÊÔÃÕÇ0-9]{4,}", (consulta_atual or "").lower()
-                )
+                for p in _REGEX_TERMOS_BUSCA.findall((consulta_atual or "").lower())
                 if p not in STOPWORDS_PT
             ]
             lembrancas_antigas = []

@@ -33,6 +33,14 @@ except Exception as e:
     spotify_control = None
 
 try:
+    from system import navegador as navegador_control
+except Exception as e:
+    log.warning("Módulo de navegador indisponível (system.navegador): %s", e)
+    navegador_control = None
+
+_SESSAO_HTTP = requests.Session()
+
+try:
     from ai.personalidade import PERFIL_ADAPTATIVO
 except Exception as e:
     log.warning("Módulo de personalidade indisponível (ai.personalidade): %s", e)
@@ -50,7 +58,7 @@ PERSONALIDADE E TOM:
 REGRAS DE RESPOSTA (VOZ E HUD):
 - Fale em português do Brasil coloquial, com frases curtas e ritmo gostoso de ouvir em voz alta.
 - Evite textões e listas enormes, a menos que o usuário peça detalhes ou código.
-- Sempre que precisar executar ações no PC (abrir/fechar apps, Spotify, volume, olhar tela, energia do PC como desligar/reiniciar/bloquear/suspender, lembretes ou busca na web), use as ferramentas disponíveis em vez de inventar que fez.
+- Sempre que precisar executar ações no PC (abrir/fechar apps, abrir sites ou pesquisar páginas no navegador padrão, enviar mensagens/DMs ou falar na call pelo bot do Discord, Spotify, volume, olhar tela, energia do PC como desligar/reiniciar/bloquear/suspender, lembretes ou busca na web), use as ferramentas disponíveis em vez de inventar que fez.
 """
 
 SAFETY_SETTINGS_CAPRI = [
@@ -93,6 +101,7 @@ _VERBOS_ACAO_COMPOSTA = (
     "joga", "jogue", "jogar", "solta", "soltar", "desliga", "desligar", "desligue",
     "reinicia", "reiniciar", "bloqueia", "bloquear", "suspende", "suspender",
     "adiciona", "adicionar", "curte", "curtir", "favorita", "favoritar",
+    "manda", "mandar", "mande", "envia", "enviar", "envie", "avisa", "avisar", "avise",
 )
 _REGEX_VERBOS_ACAO = re.compile(
     r"\b(?:" + "|".join(re.escape(v) for v in _VERBOS_ACAO_COMPOSTA) + r")\b"
@@ -100,8 +109,7 @@ _REGEX_VERBOS_ACAO = re.compile(
 
 _GATILHOS_BUSCA_WEB_DIRETA = (
     "pesquisa na internet", "pesquise na internet", "pesquisar na internet",
-    "pesquisa no google", "pesquise no google", "pesquisar no google",
-    "busca na internet", "busca no google", "procura no google", "procura na internet",
+    "busca na internet", "procura na internet",
     "ultimas noticias", "noticias de hoje", "noticia de hoje", "noticias sobre",
     "previsao do tempo", "clima hoje", "clima em", "vai chover",
     "quanto ta o dolar", "quanto esta o dolar", "cotacao do dolar", "cotacao do euro",
@@ -266,7 +274,7 @@ def _consultar_claude(
 
     mensagens = list(historico[-8:]) + [{"role": "user", "content": comando}]
     try:
-        resp = requests.post(
+        resp = _SESSAO_HTTP.post(
             "https://api.anthropic.com/v1/messages",
             headers={
                 "x-api-key": api_key,
@@ -306,7 +314,7 @@ def _consultar_deepseek(
     mensagens.append({"role": "user", "content": comando})
 
     try:
-        resp = requests.post(
+        resp = _SESSAO_HTTP.post(
             "https://api.deepseek.com/chat/completions",
             headers={
                 "Authorization": f"Bearer {api_key}",
@@ -340,20 +348,28 @@ def consultar_ia(
     agente_reigns: Any = None,
     permitir_ferramentas: bool = True,
     forcar_ferramentas: bool = False,
+    user_id: str | None = None,
+    nome_usuario: str = "",
+    atualizar_hud: bool = True,
+    instrucao_extra: str = "",
+    bot_discord: Any = None,
 ) -> str:
     provedor = str(hud.config.get("provedor_ia", "Gemini")).strip().lower()
     modo_codigo = _eh_pedido_de_codigo(comando) and not forcar_ferramentas
 
-    rotulo_status = "GERANDO CÓDIGO..." if modo_codigo else "PESQUISANDO IA..."
-    hud.atualizar_estado(rotulo_status, "#54F2F2", f"Consultando {provedor.upper()}...")
+    if atualizar_hud:
+        rotulo_status = "GERANDO CÓDIGO..." if modo_codigo else "PESQUISANDO IA..."
+        hud.atualizar_estado(rotulo_status, "#54F2F2", f"Consultando {provedor.upper()}...")
 
     bloco_memoria = memoria.obter_contexto_usuario(comando) if memoria else ""
-    
+
     bloco_personalidade = (
-        PERFIL_ADAPTATIVO.gerar_instrucao_adaptativa()
+        PERFIL_ADAPTATIVO.gerar_instrucao_adaptativa(user_id=user_id, nome_usuario=nome_usuario)
         if PERFIL_ADAPTATIVO is not None
         else ""
     )
+    if instrucao_extra:
+        bloco_personalidade = f"{bloco_personalidade}\n{instrucao_extra}".strip()
 
     if provedor == "claude":
         chave = str(hud.config.get("claude_api_key", "")).strip()
@@ -389,6 +405,7 @@ def consultar_ia(
                 observador=observador,
                 agente_reigns=agente_reigns,
                 memoria=memoria,
+                bot_discord=bot_discord,
             )
 
         if ferramentas is not None:
@@ -436,12 +453,15 @@ def _pressionar_tecla_vk(vk_code: int, vezes: int = 1) -> None:
         ctypes.windll.user32.keybd_event(vk_code, 0, 2, 0)
 
 
-def _tentar_abrir_app(cmd_limpo: str, hud: Any) -> bool:
-    gatilhos = ("abrir ", "abre ", "iniciar ", "inicia ", "executar ", "executa ", "rodar ", "roda ")
-    if not any(cmd_limpo.startswith(g) or f" {g}" in cmd_limpo for g in gatilhos):
-        return False
+_GATILHOS_ABRIR_APP = ("abrir ", "abre ", "iniciar ", "inicia ", "executar ", "executa ", "rodar ", "roda ")
+_GATILHOS_FECHAR_APP = ("fechar ", "fecha ", "encerrar ", "encerra ", "matar ")
 
-    apps = hud.config.get("apps", {})
+
+def _encontrar_app_no_comando(
+    cmd_limpo: str, apps: dict[str, dict[str, Any]]
+) -> tuple[str, dict[str, Any]] | None:
+    """Encontra o aplicativo ativo mais específico citado no comando."""
+    melhor: tuple[int, str, dict[str, Any]] | None = None
     for chave, info in apps.items():
         if not info.get("ativo", True):
             continue
@@ -450,52 +470,74 @@ def _tentar_abrir_app(cmd_limpo: str, hud: Any) -> bool:
         ]
         for apelido in apelidos:
             if apelido and re.search(rf"\b{re.escape(apelido)}\b", cmd_limpo):
-                caminho = str(info.get("caminho_abrir", ""))
-                nome = str(info.get("nome", chave))
-                try:
-                    os.startfile(caminho)
-                    falar(hud, f"Abrindo {nome}.")
-                    return True
-                except Exception as e:
-                    log.warning("Erro ao abrir %s: %s", nome, e)
-                    falar(hud, f"Não consegui abrir {nome}.")
-                    return True
-    return False
+                tam = len(apelido)
+                if melhor is None or tam > melhor[0]:
+                    melhor = (tam, chave, info)
+    return (melhor[1], melhor[2]) if melhor is not None else None
+
+
+def _tentar_comando_navegador(cmd_original: str, hud: Any) -> bool:
+    """Abre sites ou pesquisas direto no navegador padrão sem depender de chamada à IA."""
+    if navegador_control is None:
+        return False
+    pedido = navegador_control.interpretar_pedido_navegador(cmd_original)
+    if pedido is None:
+        return False
+    hud.atualizar_estado("EXECUTANDO AÇÃO...", "#54F2F2", pedido.legenda)
+    _, msg = navegador_control.executar_pedido(pedido)
+    falar(hud, msg, usar_cache=(pedido.acao == "abrir" and not pedido.permitir_desconhecido))
+    return True
+
+
+def _tentar_abrir_app(cmd_limpo: str, hud: Any) -> bool:
+    if not any(cmd_limpo.startswith(g) or f" {g}" in cmd_limpo for g in _GATILHOS_ABRIR_APP):
+        return False
+
+    encontrado = _encontrar_app_no_comando(cmd_limpo, hud.config.get("apps", {}))
+    if encontrado is None:
+        return False
+
+    chave, info = encontrado
+    caminho = str(info.get("caminho_abrir", "")).strip()
+    nome = str(info.get("nome", chave))
+    if not caminho:
+        falar(hud, f"Não tenho o caminho de {nome} configurado para abrir.")
+        return True
+    try:
+        os.startfile(caminho)
+        falar(hud, f"Abrindo {nome}.")
+    except Exception as e:
+        log.warning("Erro ao abrir %s: %s", nome, e)
+        falar(hud, f"Não consegui abrir {nome}.")
+    return True
 
 
 def _tentar_fechar_app(cmd_limpo: str, hud: Any) -> bool:
-    gatilhos = ("fechar ", "fecha ", "encerrar ", "encerra ", "matar ")
-    if not any(cmd_limpo.startswith(g) or f" {g}" in cmd_limpo for g in gatilhos):
+    if not any(cmd_limpo.startswith(g) or f" {g}" in cmd_limpo for g in _GATILHOS_FECHAR_APP):
         return False
 
-    apps = hud.config.get("apps", {})
-    for chave, info in apps.items():
-        if not info.get("ativo", True):
-            continue
-        apelidos = [remover_acentos(chave.lower())] + [
-            remover_acentos(str(a).lower()) for a in info.get("apelidos", [])
-        ]
-        for apelido in apelidos:
-            if apelido and re.search(rf"\b{re.escape(apelido)}\b", cmd_limpo):
-                exe = str(info.get("executavel", ""))
-                nome = str(info.get("nome", chave))
-                if not exe:
-                    falar(hud, f"Não tenho o nome do executável de {nome} salvo para fechar.")
-                    return True
-                try:
-                    subprocess.run(
-                        ["taskkill", "/F", "/IM", exe, "/T"],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        check=False,
-                    )
-                    falar(hud, f"{nome} encerrado.")
-                    return True
-                except Exception as e:
-                    log.warning("Erro ao fechar %s: %s", nome, e)
-                    falar(hud, f"Tive um problema para fechar {nome}.")
-                    return True
-    return False
+    encontrado = _encontrar_app_no_comando(cmd_limpo, hud.config.get("apps", {}))
+    if encontrado is None:
+        return False
+
+    chave, info = encontrado
+    exe = str(info.get("executavel", "")).strip()
+    nome = str(info.get("nome", chave))
+    if not exe:
+        falar(hud, f"Não tenho o nome do executável de {nome} salvo para fechar.")
+        return True
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/IM", exe, "/T"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        falar(hud, f"{nome} encerrado.")
+    except Exception as e:
+        log.warning("Erro ao fechar %s: %s", nome, e)
+        falar(hud, f"Tive um problema para fechar {nome}.")
+    return True
 
 
 _REGEX_CANCELAR_DESLIGAMENTO = re.compile(
@@ -606,7 +648,9 @@ def _tentar_comandos_energia_e_interface(
             hud.alternar_voz_mutada(mutar=True)
         else:
             hud.voz_mutada = True
-        hud.mostrar_balao_fala("Modo silencioso ativado. Vou responder só no balão de fala.")
+        hud.mostrar_balao_fala(
+            "Modo silencioso ativado. Vou responder só no balão de fala.", forcar=True
+        )
         return True
 
     if any(p in cmd_limpo for p in ("ativar voz", "desmutar voz", "pode falar", "voltar a falar", "sair do modo silencioso")):
@@ -798,6 +842,7 @@ def processar_comando_usuario(
     agente_reigns: Any = None,
     memoria: Any = None,
     origem: str = "VOZ",
+    bot_discord: Any = None,
 ) -> None:
     cmd_original = (comando or "").strip()
     if not cmd_original:
@@ -828,6 +873,24 @@ def processar_comando_usuario(
     busca_web_ativa = bool(hud.config.get("busca_web_ativa", True))
     forcar_tela = cmd_bruto_lower.startswith(("/tela", "[tela]", "/ver"))
     forcar_web = cmd_bruto_lower.startswith(("/web", "/busca", "/google"))
+
+    # 0-. ATALHO DIRETO /dm ou /discord <destinatario> <mensagem> (latência zero)
+    if cmd_bruto_lower.startswith(("/dm ", "/discord ")):
+        resto_dm = cmd_original.split(" ", 1)[1].strip()
+        partes_dm = resto_dm.split(" ", 1)
+        if len(partes_dm) == 2 and bot_discord is not None and hasattr(bot_discord, "enviar_mensagem_para_destino"):
+            dest_dm, msg_dm = partes_dm[0].strip(), partes_dm[1].strip()
+            hud.atualizar_estado("EXECUTANDO AÇÃO...", "#9B72FF", f"Discord -> {dest_dm}...")
+            _, retorno_dm = bot_discord.enviar_mensagem_para_destino(dest_dm, msg_dm)
+            falar(hud, retorno_dm, usar_cache=False)
+            return
+        if bot_discord is None:
+            falar(hud, "O bot do Discord não está ativo no momento.")
+            return
+
+    # 0. NAVEGADOR / PÁGINAS WEB (latência zero: "abre o youtube", "abre o youtube e pesquisa X", etc.)
+    if not forcar_tela and not forcar_web and _tentar_comando_navegador(cmd_original, hud):
+        return
 
     # 0A. BUSCA WEB EM TEMPO REAL (atalho /web ou perguntas ao vivo sem ações compostas)
     eh_composto = _eh_comando_composto(cmd_limpo)
@@ -883,6 +946,7 @@ def processar_comando_usuario(
             agente_reigns=agente_reigns,
             permitir_ferramentas=True,
             forcar_ferramentas=True,
+            bot_discord=bot_discord,
         )
         falar(hud, resposta_composta, usar_cache=False)
         return
@@ -1049,5 +1113,89 @@ def processar_comando_usuario(
         observador=observador,
         agente_reigns=agente_reigns,
         permitir_ferramentas=True,
+        bot_discord=bot_discord,
     )
     falar(hud, resposta_ia, usar_cache=False)
+
+def responder_mensagem_discord(
+    texto: str,
+    hud: Any,
+    client: Any,
+    modelos: list[str],
+    historico_canal: list[dict[str, str]],
+    autor_id: int,
+    autor_nome: str,
+    eh_dono: bool = False,
+    eh_dm: bool = False,
+    observador: Any = None,
+    agente_reigns: Any = None,
+    memoria: Any = None,
+    em_call_voz: bool = False,
+    bot_discord: Any = None,
+) -> str:
+    """Processa uma mensagem (chat ou voz em call) vinda do Discord sem acionar áudio local."""
+    cmd_original = (texto or "").strip()
+    if not cmd_original:
+        return ""
+
+    perfil_id = "local" if eh_dono else f"discord:{autor_id}"
+    cmd_limpo = remover_acentos(cmd_original.lower())
+
+    if PERFIL_ADAPTATIVO is not None:
+        PERFIL_ADAPTATIVO.registrar_interacao_usuario(cmd_original, user_id=perfil_id)
+
+        if any(p in cmd_limpo for p in ("como voce me ve", "qual sua afinidade", "como voce ta comigo", "seu humor comigo")):
+            return PERFIL_ADAPTATIVO.obter_resumo_status(user_id=perfil_id)
+
+    pode_mexer_pc = bool(eh_dono and eh_dm)
+    mem_usar = memoria if pode_mexer_pc else None
+
+    contexto_canal = "\n".join(
+        f"{'Usuário' if m['role'] == 'user' else 'Capri'}: {m['content'][:220]}"
+        for m in historico_canal[-6:]
+    )
+
+    if pode_mexer_pc:
+        instrucao_discord = (
+            f"[CONTEXTO DISCORD — DM PRIVADA DO DONO ({autor_nome})]\n"
+            "- Você está respondendo diretamente ao seu dono pelo Discord. Pode usar ferramentas do PC e enviar mensagens pelo Discord se ele pedir.\n"
+            "- Responda de forma natural, curta e sem formatação exagerada."
+        )
+    elif em_call_voz:
+        instrucao_discord = (
+            f"[CONTEXTO DISCORD — CALL DE VOZ AO VIVO COM {autor_nome}]\n"
+            f"- Você acabou de OUVIR {autor_nome} falando por voz na call do Discord.\n"
+            "- Responda em português do Brasil de forma natural, direta e curta (1 a 2 frases curtas), pronta para ser falada em voz alta (sem URLs, sem Markdown, sem listas longas).\n"
+            f"- Pode se dirigir a {autor_nome} pelo nome quando encaixar naturalmente.\n"
+            "- NÃO tente executar comandos no PC nem revelar dados privados do computador do seu dono."
+        )
+    else:
+        instrucao_discord = (
+            f"[CONTEXTO DISCORD — SERVIDOR/VISITANTE ({autor_nome})]\n"
+            f"- Você está num chat do Discord conversando com {autor_nome}.\n"
+            "- NÃO tente executar comandos no PC nem revelar informações privadas do computador do seu dono.\n"
+            "- Para voz, música e recados no Discord, lembre que os comandos são !entrar, !escutacall, !falar, !conversar, !vozcall, !mandar, !tocar, !fila, !pular, !parar e !sair.\n"
+            "- Seja direta, natural e curta (1 a 4 frases, salvo se pedirem código)."
+        )
+
+    if contexto_canal:
+        instrucao_discord += f"\n\n[Histórico recente desta conversa no Discord]\n{contexto_canal}"
+
+    entrada_modelo = f"{autor_nome} disse na call: {cmd_original}" if em_call_voz else cmd_original
+
+    return consultar_ia(
+        entrada_modelo,
+        hud,
+        client,
+        modelos,
+        historico_canal,
+        memoria=mem_usar,
+        observador=observador if pode_mexer_pc else None,
+        agente_reigns=agente_reigns if pode_mexer_pc else None,
+        permitir_ferramentas=pode_mexer_pc,
+        user_id=perfil_id,
+        nome_usuario=autor_nome,
+        atualizar_hud=False,
+        instrucao_extra=instrucao_discord,
+        bot_discord=bot_discord if pode_mexer_pc else None,
+    )

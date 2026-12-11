@@ -63,6 +63,7 @@ def executar_comando_seguro(
                 agente_reigns=estado.get("agente_reigns"),
                 memoria=estado.get("memoria"),
                 origem=origem,
+                bot_discord=estado.get("bot_discord"),
             )
         except Exception as e:
             log.exception("Erro ao processar comando (%s)", origem)
@@ -237,6 +238,14 @@ def iniciar_capri(iniciar_em_segundo_plano: bool = False):
     agente_reigns = AgenteReigns(app_hud, estado_compartilhado, lock_execucao, falar, memoria=memoria)
     estado_compartilhado["agente_reigns"] = agente_reigns
 
+    bot_discord = None
+    try:
+        from system.discord_bot import GerenciadorBotDiscord
+        bot_discord = GerenciadorBotDiscord(app_hud, estado_compartilhado, lock_execucao)
+        estado_compartilhado["bot_discord"] = bot_discord
+    except Exception as e:
+        log.warning("Aviso ao carregar módulo Discord: %s", e)
+
     def _ativar_escuta_atalho():
         app_hud.forcar_escuta_voz = True
 
@@ -271,6 +280,11 @@ def iniciar_capri(iniciar_em_segundo_plano: bool = False):
             pass
         try:
             observador.parar()
+        except Exception:
+            pass
+        try:
+            if bot_discord is not None:
+                bot_discord.parar()
         except Exception:
             pass
         try:
@@ -310,3 +324,9 @@ def iniciar_capri(iniciar_em_segundo_plano: bool = False):
         thread_vida.start()
     except Exception as e:
         log.warning("Aviso ao iniciar modo vida própria: %s", e)
+    if bot_discord is not None:
+        bot_discord.iniciar()
+    try:
+        app_hud.iniciar()
+    finally:
+        app_hud.rodando = False

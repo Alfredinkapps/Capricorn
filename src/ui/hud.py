@@ -30,6 +30,9 @@ if TYPE_CHECKING:
 
 log = obter_logger("hud")
 
+_REGEX_BLOCOS_CODIGO = re.compile(r"```(?:[a-zA-Z0-9_+-]*)\n?(.*?)```", flags=re.DOTALL)
+_REGEX_ESPACOS = re.compile(r"\s+")
+
 try:
     pygame.mixer.init()
 except Exception as e:
@@ -232,7 +235,8 @@ class GerenciadorSpritesCapri:
             return None
 
         try:
-            img = Image.open(caminho).convert("RGBA")
+            with Image.open(caminho) as raw_img:
+                img = raw_img.convert("RGBA")
             bbox = img.getbbox()
             if bbox:
                 img = img.crop(bbox)
@@ -240,7 +244,8 @@ class GerenciadorSpritesCapri:
             if sobrepor_efeito:
                 caminho_ef = self.obter_caminho(sobrepor_efeito)
                 if caminho_ef and os.path.exists(caminho_ef):
-                    ef = Image.open(caminho_ef).convert("RGBA")
+                    with Image.open(caminho_ef) as raw_ef:
+                        ef = raw_ef.convert("RGBA")
                     ef_bbox = ef.getbbox()
                     if ef_bbox:
                         ef = ef.crop(ef_bbox)
@@ -273,7 +278,8 @@ class GerenciadorSpritesCapri:
             caminho = self.obter_caminho(nome)
             if caminho and os.path.exists(caminho):
                 try:
-                    img = Image.open(caminho).convert("RGBA")
+                    with Image.open(caminho) as raw_nota:
+                        img = raw_nota.convert("RGBA")
                     img = ImageOps.contain(img, (24, 24), Image.Resampling.LANCZOS)
                     self.cache_notas_tk.append(ImageTk.PhotoImage(img))
                 except Exception:
@@ -281,126 +287,127 @@ class GerenciadorSpritesCapri:
         return self.cache_notas_tk
 
     def obter_quadros_musica_rgba(
-            self,
-            num_quadros: int = 12,
-            angulo_max: float = 12.0,
-            angulo_cabeca: float = 4.8,
-        ) -> list[Image.Image]:
-            """Gera em RAM os quadros do sprite de música com pernas balançando e cabeça curtindo a batida."""
-            if getattr(self, "cache_musica_rgba", None):
-                return self.cache_musica_rgba
+        self,
+        num_quadros: int = 12,
+        angulo_max: float = 12.0,
+        angulo_cabeca: float = 4.8,
+    ) -> list[Image.Image]:
+        """Gera em RAM os quadros do sprite de música com pernas balançando e cabeça curtindo a batida."""
+        if getattr(self, "cache_musica_rgba", None):
+            return self.cache_musica_rgba
 
-            caminho = self.obter_caminho("capri-music-window.png")
-            if not caminho or not os.path.exists(caminho):
-                return []
+        caminho = self.obter_caminho("capri-music-window.png")
+        if not caminho or not os.path.exists(caminho):
+            return []
 
-            try:
-                rgba = Image.open(caminho).convert("RGBA")
-                bbox = rgba.getbbox()
-                if bbox:
-                    rgba = rgba.crop(bbox)
+        try:
+            with Image.open(caminho) as raw_mus:
+                rgba = raw_mus.convert("RGBA")
+            bbox = rgba.getbbox()
+            if bbox:
+                rgba = rgba.crop(bbox)
 
-                w, h = rgba.size
-                pad_x = max(14, int(w * 0.18))
-                pad_top = max(10, int(h * 0.10))
-                pad_bot = max(8, int(h * 0.08))
-                cw = w + pad_x * 2
-                ch = h + pad_top + pad_bot
+            w, h = rgba.size
+            pad_x = max(14, int(w * 0.18))
+            pad_top = max(10, int(h * 0.10))
+            pad_bot = max(8, int(h * 0.08))
+            cw = w + pad_x * 2
+            ch = h + pad_top + pad_bot
 
-                base = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-                base.paste(rgba, (pad_x, pad_top))
+            base = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+            base.paste(rgba, (pad_x, pad_top))
 
-                def _pt(fx: float, fy: float) -> tuple[int, int]:
-                    return (pad_x + int(w * fx), pad_top + int(h * fy))
+            def _pt(fx: float, fy: float) -> tuple[int, int]:
+                return (pad_x + int(w * fx), pad_top + int(h * fy))
 
-                # Polígono da cabeça + fone + pontas do cabelo (preserva braço esquerdo e jaqueta no torso)
-                poly_cabeca = [
-                    (0, 0),
-                    (cw, 0),
-                    (cw, pad_top + int(h * 0.52)),
-                    _pt(0.64, 0.52),
-                    _pt(0.60, 0.345),
-                    _pt(0.36, 0.345),
-                    _pt(0.32, 0.365),
-                    (0, pad_top + int(h * 0.365)),
-                ]
-                # Pequena sobreposição no pescoço para nunca abrir fresta ao inclinar a cabeça
-                poly_cabeca_overlap = [
-                    (0, 0),
-                    (cw, 0),
-                    (cw, pad_top + int(h * 0.53)),
-                    _pt(0.63, 0.53),
-                    _pt(0.60, 0.365),
-                    _pt(0.36, 0.365),
-                    _pt(0.32, 0.375),
-                    (0, pad_top + int(h * 0.375)),
-                ]
+            # Polígono da cabeça + fone + pontas do cabelo (preserva braço esquerdo e jaqueta no torso)
+            poly_cabeca = [
+                (0, 0),
+                (cw, 0),
+                (cw, pad_top + int(h * 0.52)),
+                _pt(0.64, 0.52),
+                _pt(0.60, 0.345),
+                _pt(0.36, 0.345),
+                _pt(0.32, 0.365),
+                (0, pad_top + int(h * 0.365)),
+            ]
+            # Pequena sobreposição no pescoço para nunca abrir fresta ao inclinar a cabeça
+            poly_cabeca_overlap = [
+                (0, 0),
+                (cw, 0),
+                (cw, pad_top + int(h * 0.53)),
+                _pt(0.63, 0.53),
+                _pt(0.60, 0.365),
+                _pt(0.36, 0.365),
+                _pt(0.32, 0.375),
+                (0, pad_top + int(h * 0.375)),
+            ]
 
-                mask_cab = Image.new("L", (cw, ch), 0)
-                ImageDraw.Draw(mask_cab).polygon(poly_cabeca_overlap, fill=255)
+            mask_cab = Image.new("L", (cw, ch), 0)
+            ImageDraw.Draw(mask_cab).polygon(poly_cabeca_overlap, fill=255)
 
-                mask_torso = Image.new("L", (cw, ch), 255)
-                draw_torso = ImageDraw.Draw(mask_torso)
-                draw_torso.polygon(poly_cabeca, fill=0)
+            mask_torso = Image.new("L", (cw, ch), 255)
+            draw_torso = ImageDraw.Draw(mask_torso)
+            draw_torso.polygon(poly_cabeca, fill=0)
 
-                # Corte das pernas logo abaixo dos joelhos
-                y_corte = pad_top + int(h * 0.655)
-                y_overlap = pad_top + int(h * 0.630)
-                x_split = pad_x + int(w * 0.307)
-                x_limite_pernas = pad_x + int(w * 0.50)
-                draw_torso.rectangle((0, y_corte, x_limite_pernas, ch), fill=0)
+            # Corte das pernas logo abaixo dos joelhos
+            y_corte = pad_top + int(h * 0.655)
+            y_overlap = pad_top + int(h * 0.630)
+            x_split = pad_x + int(w * 0.307)
+            x_limite_pernas = pad_x + int(w * 0.50)
+            draw_torso.rectangle((0, y_corte, x_limite_pernas, ch), fill=0)
 
-                r_b, g_b, b_b, a_b = base.split()
-                zero = Image.new("L", (cw, ch), 0)
+            r_b, g_b, b_b, a_b = base.split()
+            zero = Image.new("L", (cw, ch), 0)
 
-                cabeca = Image.merge("RGBA", (r_b, g_b, b_b, Image.composite(a_b, zero, mask_cab)))
-                torso = Image.merge("RGBA", (r_b, g_b, b_b, Image.composite(a_b, zero, mask_torso)))
+            cabeca = Image.merge("RGBA", (r_b, g_b, b_b, Image.composite(a_b, zero, mask_cab)))
+            torso = Image.merge("RGBA", (r_b, g_b, b_b, Image.composite(a_b, zero, mask_torso)))
 
-                perna_esq = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-                perna_esq.paste(base.crop((0, y_overlap, x_split, ch)), (0, y_overlap))
+            perna_esq = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+            perna_esq.paste(base.crop((0, y_overlap, x_split, ch)), (0, y_overlap))
 
-                perna_dir = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-                perna_dir.paste(base.crop((x_split, y_overlap, x_limite_pernas, ch)), (x_split, y_overlap))
+            perna_dir = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+            perna_dir.paste(base.crop((x_split, y_overlap, x_limite_pernas, ch)), (x_split, y_overlap))
 
-                pivo_esq = (pad_x + w * 0.268, pad_top + h * 0.648)
-                pivo_dir = (pad_x + w * 0.345, pad_top + h * 0.652)
-                pivo_cabeca = (pad_x + w * 0.495, pad_top + h * 0.355)
+            pivo_esq = (pad_x + w * 0.268, pad_top + h * 0.648)
+            pivo_dir = (pad_x + w * 0.345, pad_top + h * 0.652)
+            pivo_cabeca = (pad_x + w * 0.495, pad_top + h * 0.355)
 
-                quadros: list[Image.Image] = []
-                for i in range(num_quadros):
-                    fase = (2.0 * math.pi * i) / num_quadros
+            quadros: list[Image.Image] = []
+            for i in range(num_quadros):
+                fase = (2.0 * math.pi * i) / num_quadros
 
-                    # Pernas balançando em contratempo
-                    ang_esq = math.sin(fase) * angulo_max
-                    ang_dir = -math.sin(fase) * angulo_max
+                # Pernas balançando em contratempo
+                ang_esq = math.sin(fase) * angulo_max
+                ang_dir = -math.sin(fase) * angulo_max
 
-                    # Cabeça inclinando de leve para os lados + balanço vertical ("head bob") no dobro da batida
-                    ang_cab = math.sin(fase + 0.35) * angulo_cabeca
-                    nod_cab_y = int(round((1.0 - math.cos(fase * 2.0)) * 0.5 * max(1.5, h * 0.022)))
-                    bob_torso_y = int(round((1.0 - math.cos(fase * 2.0)) * 0.5 * max(1.0, h * 0.010)))
+                # Cabeça inclinando de leve para os lados + balanço vertical ("head bob") no dobro da batida
+                ang_cab = math.sin(fase + 0.35) * angulo_cabeca
+                nod_cab_y = int(round((1.0 - math.cos(fase * 2.0)) * 0.5 * max(1.5, h * 0.022)))
+                bob_torso_y = int(round((1.0 - math.cos(fase * 2.0)) * 0.5 * max(1.0, h * 0.010)))
 
-                    p_esq_rot = perna_esq.rotate(
-                        ang_esq, resample=Image.Resampling.BICUBIC, center=pivo_esq
-                    )
-                    p_dir_rot = perna_dir.rotate(
-                        ang_dir, resample=Image.Resampling.BICUBIC, center=pivo_dir
-                    )
-                    cab_rot = cabeca.rotate(
-                        ang_cab, resample=Image.Resampling.BICUBIC, center=pivo_cabeca
-                    )
+                p_esq_rot = perna_esq.rotate(
+                    ang_esq, resample=Image.Resampling.BICUBIC, center=pivo_esq
+                )
+                p_dir_rot = perna_dir.rotate(
+                    ang_dir, resample=Image.Resampling.BICUBIC, center=pivo_dir
+                )
+                cab_rot = cabeca.rotate(
+                    ang_cab, resample=Image.Resampling.BICUBIC, center=pivo_cabeca
+                )
 
-                    quadro = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-                    quadro.alpha_composite(p_dir_rot, (0, 0))
-                    quadro.alpha_composite(p_esq_rot, (0, 0))
-                    quadro.alpha_composite(torso, (0, bob_torso_y))
-                    quadro.alpha_composite(cab_rot, (0, nod_cab_y))
-                    quadros.append(quadro)
+                quadro = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+                quadro.alpha_composite(p_dir_rot, (0, 0))
+                quadro.alpha_composite(p_esq_rot, (0, 0))
+                quadro.alpha_composite(torso, (0, bob_torso_y))
+                quadro.alpha_composite(cab_rot, (0, nod_cab_y))
+                quadros.append(quadro)
 
-                self.cache_musica_rgba = quadros
-                return self.cache_musica_rgba
-            except Exception as e:
-                log.warning("Aviso animação música: %s", e)
-                return []
+            self.cache_musica_rgba = quadros
+            return self.cache_musica_rgba
+        except Exception as e:
+            log.warning("Aviso animação música: %s", e)
+            return []
 
     def obter_quadros_musica_tk(self) -> list[ImageTk.PhotoImage]:
         """Retorna os quadros animados da música já convertidos para PhotoImage do HUD."""
@@ -414,6 +421,8 @@ class GerenciadorSpritesCapri:
             fotos.append(ImageTk.PhotoImage(redim))
         self.cache_musica_tk = fotos
         return self.cache_musica_tk
+
+
 # =====================================================================
 # 3. INTERFACE GRÁFICA PRINCIPAL + BALÃO DE FALA CYBERPUNK
 # =====================================================================
@@ -436,6 +445,7 @@ class CapriHUD:
     def __init__(self, iniciar_em_segundo_plano: bool = False):
         self.iniciar_em_segundo_plano = iniciar_em_segundo_plano
         self.config = carregar_configuracoes()
+        self.config.setdefault("balao_mensagem_ativo", True)
         try:
             from audio.comandos import atualizar_apelidos_ativacao
             atualizar_apelidos_ativacao(
@@ -462,6 +472,23 @@ class CapriHUD:
         self.balao_aberto = False
         self.ultima_fala_capri = ""
         self.ultimo_codigo_extraido = ""
+        self._ultima_geom_balao = ""
+
+        # Estado persistente dos canvas do HUD (evita recriar ~55 itens a 22 FPS)
+        self._hud_estado_fundo: tuple[int, int, bool] | None = None
+        self._hud_estado_moldura: tuple[int, int, str] | None = None
+        self._hud_texto_badge_atual = ""
+        self._hud_id_sprite_img: int | None = None
+        self._hud_id_sprite_fallback: int | None = None
+        self._hud_ids_notas: list[int] = []
+        self._hud_notas_visiveis = False
+        self._hud_id_badge_rect: int | None = None
+        self._hud_id_badge_txt: int | None = None
+        self._hud_foto_ref: ImageTk.PhotoImage | None = None
+        self._hud_sprite_pos: tuple[int, int] | None = None
+        self._hud_id_barra_progresso: int | None = None
+        self._hud_cor_barra_atual = ""
+        self._hud_barra_coords: tuple[float, float] | None = None
 
         self.fila_comandos_texto: queue.Queue[str] = queue.Queue()
 
@@ -809,7 +836,7 @@ class CapriHUD:
     # =====================================================================
     def _extrair_blocos_codigo(self, texto: str) -> str:
         """Extrai o conteúdo de blocos ```codigo``` se existirem na resposta."""
-        blocos = re.findall(r"```(?:[a-zA-Z0-9_+-]*)\n?(.*?)```", texto, flags=re.DOTALL)
+        blocos = _REGEX_BLOCOS_CODIGO.findall(texto)
         if blocos:
             return "\n\n".join(b.strip() for b in blocos if b.strip())
         return ""
@@ -834,10 +861,12 @@ class CapriHUD:
                 ref_w = self.modo_livre.largura
                 ref_h = self.modo_livre.altura
             else:
-                self.root.update_idletasks()
+                ref_w = self.root.winfo_width()
+                if ref_w <= 1:
+                    self.root.update_idletasks()
+                    ref_w = self.root.winfo_width()
                 ref_x = self.root.winfo_x()
                 ref_y = self.root.winfo_y()
-                ref_w = self.root.winfo_width()
                 ref_h = self.root.winfo_height()
 
             balao_w = 430
@@ -854,11 +883,19 @@ class CapriHUD:
             if by + balao_h > tela_h - 56:
                 by = max(10, (ref_y + ref_h) - balao_h)
 
-            self.balao_fala.geometry(f"{balao_w}x{balao_h}+{bx}+{by}")
+            geom = f"{balao_w}x{balao_h}+{bx}+{by}"
+            if geom != self._ultima_geom_balao:
+                self._ultima_geom_balao = geom
+                self.balao_fala.geometry(geom)
         except Exception:
             pass
 
-    def mostrar_balao_fala(self, texto: str) -> None:
+    def mostrar_balao_fala(
+        self,
+        texto: str,
+        forcar: bool = False,
+        permitir_auto: bool | None = None,
+    ) -> None:
         """Abre ou atualiza o Balão de Fala Cyberpunk com o texto completo (thread-safe)."""
         conteudo = (texto or "").strip()
         if not conteudo:
@@ -866,6 +903,14 @@ class CapriHUD:
 
         self.ultima_fala_capri = conteudo
         self.ultimo_codigo_extraido = self._extrair_blocos_codigo(conteudo)
+
+        auto_ativo = (
+            bool(self.config.get("balao_mensagem_ativo", True))
+            if permitir_auto is None
+            else bool(permitir_auto)
+        )
+        if not forcar and not auto_ativo:
+            return
 
         def _renderizar_balao() -> None:
             try:
@@ -1002,6 +1047,7 @@ class CapriHUD:
                 altura_ideal = min(420, max(145, 65 + linhas_estimadas * 19))
 
                 self.balao_aberto = True
+                self._ultima_geom_balao = ""
                 self.balao_fala.deiconify()
                 self.balao_fala.geometry(f"430x{altura_ideal}")
                 self._reposicionar_balao()
@@ -1016,17 +1062,33 @@ class CapriHUD:
 
     def fechar_balao_fala(self) -> None:
         self.balao_aberto = False
+        self._ultima_geom_balao = ""
         try:
             if self.balao_fala is not None and self.balao_fala.winfo_exists():
                 self.balao_fala.withdraw()
         except Exception:
             pass
 
+    def definir_balao_automatico(self, ativo: bool) -> None:
+        """Liga ou desliga a abertura automática do balão de fala e salva a preferência."""
+        novo_estado = bool(ativo)
+        self.config["balao_mensagem_ativo"] = novo_estado
+        salvar_configuracoes(self.config)
+        if not novo_estado:
+            self.fechar_balao_fala()
+
+    def alternar_balao_automatico(self) -> bool:
+        """Inverte a preferência de abertura automática do balão de fala."""
+        novo_estado = not bool(self.config.get("balao_mensagem_ativo", True))
+        self.definir_balao_automatico(novo_estado)
+        return novo_estado
+
     def alternar_balao_fala(self) -> None:
+        """Abre ou fecha manualmente o balão da última fala (botão 💬 ou clique na legenda)."""
         if self.balao_aberto:
             self.fechar_balao_fala()
         elif self.ultima_fala_capri:
-            self.mostrar_balao_fala(self.ultima_fala_capri)
+            self.mostrar_balao_fala(self.ultima_fala_capri, forcar=True)
 
     def ativar_modo_livre(self) -> None:
         """Solta a Capri na tela (thread-safe)."""
@@ -1283,7 +1345,7 @@ class CapriHUD:
 
         if self.musica_tocando:
             return "capri-music-window.png", ""
-        
+
         pose_base = self._obter_sprite_pose_base()
         if pose_base == "capri-neutral.png":
             if self.etapa_piscar == 0 and agora >= self.proximo_piscar:
@@ -1344,16 +1406,26 @@ class CapriHUD:
             return
 
         try:
-            self.canvas_sprite.delete("all")
-            w = max(440, self.canvas_sprite.winfo_width())
-            h = max(230, self.canvas_sprite.winfo_height())
+            canvas = self.canvas_sprite
+            w = max(440, canvas.winfo_width())
+            h = max(230, canvas.winfo_height())
+            recorte_transp = bool(self.config.get("modo_recorte_transparente", False))
+            pose_str = str(self.config.get("pose_padrao", "PADRAO")).upper()
 
-            if not self.config.get("modo_recorte_transparente", False):
-                for y_line in range(18, h - 6, 5):
-                    self.canvas_sprite.create_line(
-                        6, y_line, w - 6, y_line, fill=self.BG_SCANLINE, width=1
-                    )
+            # 1) Camada estática de scanlines (só reconstrói se mudar tamanho ou modo recorte)
+            chave_fundo = (w, h, recorte_transp)
+            if chave_fundo != self._hud_estado_fundo:
+                self._hud_estado_fundo = chave_fundo
+                canvas.delete("camada_fundo")
+                if not recorte_transp:
+                    for y_line in range(18, h - 6, 5):
+                        canvas.create_line(
+                            6, y_line, w - 6, y_line,
+                            fill=self.BG_SCANLINE, width=1, tags="camada_fundo",
+                        )
+                    canvas.tag_lower("camada_fundo")
 
+            # 2) Sprite principal (reusa item persistente; só atualiza imagem/coords se mudar)
             nome_sprite, efeito = self._selecionar_nome_sprite_atual()
             foto_tk = None
             if nome_sprite == "capri-music-window.png" and not efeito:
@@ -1370,83 +1442,143 @@ class CapriHUD:
                     if "FALANDO" not in self.estado_atual
                     else 0
                 )
-                self.canvas_sprite.create_image(
-                    w // 2, (h // 2) + 8 + offset_resp, image=foto_tk
-                )
+                pos_sprite = (w // 2, (h // 2) + 8 + offset_resp)
+                if self._hud_id_sprite_img is None:
+                    self._hud_id_sprite_img = canvas.create_image(
+                        pos_sprite[0], pos_sprite[1], image=foto_tk, tags="camada_sprite"
+                    )
+                    self._hud_foto_ref = foto_tk
+                    self._hud_sprite_pos = pos_sprite
+                    canvas.tag_raise("camada_moldura")
+                    canvas.tag_raise("camada_badge")
+                else:
+                    if foto_tk is not self._hud_foto_ref:
+                        canvas.itemconfigure(self._hud_id_sprite_img, image=foto_tk, state="normal")
+                        self._hud_foto_ref = foto_tk
+                    if pos_sprite != self._hud_sprite_pos:
+                        canvas.coords(self._hud_id_sprite_img, pos_sprite[0], pos_sprite[1])
+                        self._hud_sprite_pos = pos_sprite
+
+                if self._hud_id_sprite_fallback is not None:
+                    canvas.itemconfigure(self._hud_id_sprite_fallback, state="hidden")
 
                 if nome_sprite == "capri-music-window.png":
                     notas = self.sprites.obter_notas_musicais_tk()
-                    for idx, nota_tk in enumerate(notas):
+                    if len(self._hud_ids_notas) != len(notas):
+                        canvas.delete("camada_notas")
+                        self._hud_ids_notas = [
+                            canvas.create_image(0, 0, image=nota_tk, tags="camada_notas")
+                            for nota_tk in notas
+                        ]
+                        canvas.tag_raise("camada_moldura")
+                        canvas.tag_raise("camada_badge")
+                    for idx, nota_id in enumerate(self._hud_ids_notas):
                         ang = self.fase_onda * 0.35 + idx * 1.6
                         nx = 75 + (idx * 90) + int(math.sin(ang) * 12)
                         ny = 60 + int(math.cos(ang) * 18)
-                        self.canvas_sprite.create_image(nx, ny, image=nota_tk)
+                        canvas.coords(nota_id, nx, ny)
+                        if not self._hud_notas_visiveis:
+                            canvas.itemconfigure(nota_id, state="normal")
+                    self._hud_notas_visiveis = True
+                elif self._hud_notas_visiveis:
+                    for nota_id in self._hud_ids_notas:
+                        canvas.itemconfigure(nota_id, state="hidden")
+                    self._hud_notas_visiveis = False
             else:
-                self.canvas_sprite.create_text(
-                    w // 2,
-                    h // 2,
-                    text="[ SPRITES NÃO ENCONTRADOS ]",
-                    fill=self.TEXT_PINK,
-                    font=("Consolas", 10, "bold"),
+                if self._hud_id_sprite_img is not None:
+                    canvas.itemconfigure(self._hud_id_sprite_img, state="hidden")
+                    self._hud_foto_ref = None
+                if self._hud_notas_visiveis:
+                    for nota_id in self._hud_ids_notas:
+                        canvas.itemconfigure(nota_id, state="hidden")
+                    self._hud_notas_visiveis = False
+                if self._hud_id_sprite_fallback is None:
+                    self._hud_id_sprite_fallback = canvas.create_text(
+                        w // 2,
+                        h // 2,
+                        text="[ SPRITES NÃO ENCONTRADOS ]",
+                        fill=self.TEXT_PINK,
+                        font=("Consolas", 10, "bold"),
+                        tags="camada_sprite",
+                    )
+                else:
+                    canvas.coords(self._hud_id_sprite_fallback, w // 2, h // 2)
+                    canvas.itemconfigure(self._hud_id_sprite_fallback, state="normal")
+
+            # 3) Moldura, cantos neon e rodapé (só reconstrói se mudar tamanho ou pose)
+            chave_moldura = (w, h, pose_str)
+            if chave_moldura != self._hud_estado_moldura:
+                self._hud_estado_moldura = chave_moldura
+                canvas.delete("camada_moldura")
+                canvas.create_text(
+                    18, h - 10, text=pose_str, fill="#6E5662",
+                    font=("Consolas", 7, "bold"), anchor="w", tags="camada_moldura",
                 )
+                pontos_onda = "• " * 11
+                canvas.create_text(
+                    w - 14, h - 10, text=f"{pontos_onda} {self.VERSAO_HUD}",
+                    fill="#6E5662", font=("Consolas", 7), anchor="e", tags="camada_moldura",
+                )
+                canvas.create_rectangle(
+                    4, 14, w - 4, h - 2, outline=self.BORDER_PINK, width=1.5, tags="camada_moldura"
+                )
+                cor_canto = self.ACCENT_VIOLET
+                canvas.create_line(2, 12, 2, 34, fill=cor_canto, width=3, tags="camada_moldura")
+                canvas.create_line(2, 12, 20, 12, fill=cor_canto, width=3, tags="camada_moldura")
+                canvas.create_line(w - 2, 12, w - 2, 34, fill=cor_canto, width=3, tags="camada_moldura")
+                canvas.create_line(w - 20, 12, w - 2, 12, fill=cor_canto, width=3, tags="camada_moldura")
+                canvas.create_line(2, h - 24, 2, h, fill=cor_canto, width=3, tags="camada_moldura")
+                canvas.create_line(w - 2, h - 24, w - 2, h, fill=cor_canto, width=3, tags="camada_moldura")
+                canvas.tag_raise("camada_moldura")
 
-            pose_str = str(self.config.get("pose_padrao", "PADRAO")).upper()
-            self.canvas_sprite.create_text(
-                18, h - 10, text=pose_str, fill="#6E5662", font=("Consolas", 7, "bold"), anchor="w"
-            )
-            pontos_onda = "• " * 11
-            self.canvas_sprite.create_text(
-                w - 14,
-                h - 10,
-                text=f"{pontos_onda} {self.VERSAO_HUD}",
-                fill="#6E5662",
-                font=("Consolas", 7),
-                anchor="e",
-            )
-
-            self.canvas_sprite.create_rectangle(
-                4, 14, w - 4, h - 2, outline=self.BORDER_PINK, width=1.5
-            )
-
-            cor_canto = self.ACCENT_VIOLET
-            self.canvas_sprite.create_line(2, 12, 2, 34, fill=cor_canto, width=3)
-            self.canvas_sprite.create_line(2, 12, 20, 12, fill=cor_canto, width=3)
-            self.canvas_sprite.create_line(w - 2, 12, w - 2, 34, fill=cor_canto, width=3)
-            self.canvas_sprite.create_line(w - 20, 12, w - 2, 12, fill=cor_canto, width=3)
-            self.canvas_sprite.create_line(2, h - 24, 2, h, fill=cor_canto, width=3)
-            self.canvas_sprite.create_line(w - 2, h - 24, w - 2, h, fill=cor_canto, width=3)
-
+            # 4) Badge de estado no topo (só atualiza quando o estado muda)
             texto_badge = f"CAPRI // {self.estado_atual}"
-            largura_badge = max(135, len(texto_badge) * 8 + 20)
-            self.canvas_sprite.create_rectangle(
-                24, 3, 24 + largura_badge, 25, fill="#191024", outline=self.ACCENT_VIOLET, width=2
-            )
-            self.canvas_sprite.create_text(
-                24 + (largura_badge // 2),
-                14,
-                text=texto_badge,
-                fill="#E2D9F3",
-                font=("Consolas", 8, "bold"),
-            )
+            if texto_badge != self._hud_texto_badge_atual or self._hud_id_badge_rect is None:
+                self._hud_texto_badge_atual = texto_badge
+                largura_badge = max(135, len(texto_badge) * 8 + 20)
+                if self._hud_id_badge_rect is None or self._hud_id_badge_txt is None:
+                    self._hud_id_badge_rect = canvas.create_rectangle(
+                        24, 3, 24 + largura_badge, 25,
+                        fill="#191024", outline=self.ACCENT_VIOLET, width=2, tags="camada_badge",
+                    )
+                    self._hud_id_badge_txt = canvas.create_text(
+                        24 + (largura_badge // 2), 14,
+                        text=texto_badge, fill="#E2D9F3",
+                        font=("Consolas", 8, "bold"), tags="camada_badge",
+                    )
+                else:
+                    canvas.coords(self._hud_id_badge_rect, 24, 3, 24 + largura_badge, 25)
+                    canvas.coords(self._hud_id_badge_txt, 24 + (largura_badge // 2), 14)
+                    canvas.itemconfigure(self._hud_id_badge_txt, text=texto_badge)
+                canvas.tag_raise("camada_badge")
 
             self.fase_onda += 0.25
             if self.painel_status_visivel and self.canvas_progresso.winfo_exists():
-                self.canvas_progresso.delete("all")
                 wp = max(380, self.canvas_progresso.winfo_width())
                 if self.pausada:
-                    self.canvas_progresso.create_rectangle(0, 0, 60, 4, fill="#475569", outline="")
+                    bx1, bx2, cor_b = 0.0, 60.0, "#475569"
                 elif self.nivel_voz > 0.05:
-                    larg_voz = int(min(1.0, self.nivel_voz * 1.2) * wp)
-                    self.canvas_progresso.create_rectangle(
-                        0, 0, max(40, larg_voz), 4, fill=self.TEXT_PINK, outline=""
-                    )
+                    larg_voz = float(max(40, int(min(1.0, self.nivel_voz * 1.2) * wp)))
+                    bx1, bx2, cor_b = 0.0, larg_voz, self.TEXT_PINK
                 else:
                     self.pos_barra_progresso = (self.pos_barra_progresso + 6) % (wp + 110)
-                    x1 = self.pos_barra_progresso - 110
-                    x2 = self.pos_barra_progresso
-                    self.canvas_progresso.create_rectangle(
-                        max(0.0, x1), 0, min(float(wp), x2), 4, fill=self.TEXT_PINK, outline=""
+                    bx1 = max(0.0, self.pos_barra_progresso - 110)
+                    bx2 = min(float(wp), self.pos_barra_progresso)
+                    cor_b = self.TEXT_PINK
+
+                if self._hud_id_barra_progresso is None:
+                    self._hud_id_barra_progresso = self.canvas_progresso.create_rectangle(
+                        bx1, 0, bx2, 4, fill=cor_b, outline=""
                     )
+                    self._hud_cor_barra_atual = cor_b
+                    self._hud_barra_coords = (bx1, bx2)
+                else:
+                    if (bx1, bx2) != self._hud_barra_coords:
+                        self.canvas_progresso.coords(self._hud_id_barra_progresso, bx1, 0, bx2, 4)
+                        self._hud_barra_coords = (bx1, bx2)
+                    if cor_b != self._hud_cor_barra_atual:
+                        self.canvas_progresso.itemconfigure(self._hud_id_barra_progresso, fill=cor_b)
+                        self._hud_cor_barra_atual = cor_b
         except Exception:
             pass
 
@@ -1479,7 +1611,7 @@ class CapriHUD:
         self.subtitulo_card = mapa_subtitulos.get(novo_estado.upper(), f"Status: {novo_estado}")
 
         if legenda:
-            linha_unica = re.sub(r"\s+", " ", legenda).strip()
+            linha_unica = _REGEX_ESPACOS.sub(" ", legenda).strip()
             if len(linha_unica) > 54:
                 linha_unica = linha_unica[:51].rstrip() + "..."
             self.legenda_card = linha_unica
@@ -1596,6 +1728,11 @@ class CapriHUD:
             menu = pystray.Menu(
                 pystray.MenuItem("Mostrar HUD", lambda: self.root.after(0, self.mostrar_da_bandeja)),
                 pystray.MenuItem("Configurações", lambda: self.root.after(0, self.abrir_configuracoes)),
+                pystray.MenuItem(
+                    "Balão de Fala Automático",
+                    lambda: self.root.after(0, self.alternar_balao_automatico),
+                    checked=lambda _item: bool(self.config.get("balao_mensagem_ativo", True)),
+                ),
                 pystray.MenuItem("Mutada / Ativa", lambda: self.root.after(0, self.alternar_pausa)),
                 pystray.MenuItem("Encerrar Capri", lambda: self.root.after(0, self.desligar_tudo)),
             )
@@ -2177,6 +2314,21 @@ class CapriHUD:
                     linha_mute,
                     not self.pausada,
                     lambda ativo: self.alternar_pausa() if (ativo == self.pausada) else None,
+                ).pack(side="right")
+
+                linha_balao = tk.Frame(frame_sys, bg=BG_MAIN, pady=6)
+                linha_balao.pack(fill="x")
+                tk.Label(
+                    linha_balao,
+                    text="Balão de Fala Automático",
+                    fg=CORAL,
+                    bg=BG_MAIN,
+                    font=("Consolas", 10, "bold"),
+                ).pack(side="left")
+                criar_switch_cyberpunk(
+                    linha_balao,
+                    bool(self.config.get("balao_mensagem_ativo", True)),
+                    self.definir_balao_automatico,
                 ).pack(side="right")
 
                 linha_startup = tk.Frame(frame_sys, bg=BG_MAIN, pady=6)

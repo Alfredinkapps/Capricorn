@@ -36,6 +36,9 @@ _TERMOS_FOCO_JANELA = (
 )
 
 
+_WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+
 class _RECT(ctypes.Structure):
     _fields_ = [
         ("left", ctypes.c_long),
@@ -152,7 +155,6 @@ def _obter_regiao_janela_ativa() -> dict[str, int] | None:
 
         # 2. Se o foco está no CAPRI HUD, percorre janelas em Z-order (da frente para trás)
         encontrada: list[dict[str, int]] = []
-        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
 
         def _callback(hwnd: int, _lparam: int) -> bool:
             cand = _janela_externa_valida(hwnd, pid_capri, user32, dwmapi)
@@ -161,7 +163,7 @@ def _obter_regiao_janela_ativa() -> dict[str, int] | None:
                 return False  # Para na primeira janela externa no topo
             return True
 
-        user32.EnumWindows(WNDENUMPROC(_callback), 0)
+        user32.EnumWindows(_WNDENUMPROC(_callback), 0)
         return encontrada[0] if encontrada else None
     except Exception as e:
         log.debug("Falha ao localizar janela ativa para captura: %s", e)
